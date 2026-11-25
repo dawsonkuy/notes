@@ -5,11 +5,11 @@
   "scripts": {
     "dev": "node server.mjs",
     "start": "node server.mjs",
-    "check": "node --check settings.js && node --check auth.js && node --check app.js && node --check server.mjs && node --check build.mjs && node --check appearance.js",
+    "check": "node --check settings.js && node --check auth.js && node --check app.js && node --check workspace-backup.js && node --check server.mjs && node --check build.mjs && node --check appearance.js",
     "build": "node build.mjs",
     "test:legal": "node --test tests/legal-pages.test.mjs",
     "test:formatting": "node --test tests/formatting-insert.test.mjs",
     "test:release": "node --test tests/release-readiness.test.mjs",
-    "test:save": "node --test tests/web-save-reliability.test.mjs"
+    "test:save": "node --test tests/web-save-reliability.test.mjs tests/web-backup-import.test.mjs"
   }
 }

@@ -391,6 +391,67 @@ function useWorkspace(value, preserveEditor = false) {
   savedNotesPayload = notesPayload();
   if (preserveEditor) { setTitle(); renderTabs(); position(); } else showTab();
 }
+
+let backupImportBusy = false, backupImportGeneration;
+$('import-backup').onclick = () => {
+  if (!backupImportBusy) {
+    backupImportGeneration = accountGeneration;
+    $('backup-file').click();
+  }
+};
+$('backup-file').addEventListener('change', async event => {
+  const input = event.currentTarget, file = input.files[0];
+  input.value = '';
+  if (!file || backupImportBusy) return;
+  const status = $('backup-status'), button = $('import-backup');
+  const generation = backupImportGeneration ?? accountGeneration;
+  backupImportBusy = true;
+  button.disabled = true;
+  status.textContent = 'Checking backup...';
+  try {
+    if (file.size > window.BestpadBackup.MAX_BYTES) throw new Error('This backup is too large for the web importer.');
+    const incoming = window.BestpadBackup.parse(await file.text());
+    if (generation !== accountGeneration) throw new Error('Your account changed. Select the backup again.');
+    if (cloudUser && (!cloudReady || cloudConflict)) throw new Error('Wait for your account to finish loading or resolve the cloud conflict, then try again.');
+    const result = window.BestpadBackup.merge(workspaceValue(), incoming, starterNoteId());
+    if (!result.added && !result.foldersAdded) {
+      status.textContent = 'Nothing new to import. Existing notes were left unchanged.';
+      return;
+    }
+    const { workspace } = result;
+    const dirty = Boolean(cloudUser);
+    try {
+      // Persist the merged snapshot before changing the editor or queuing a cloud write.
+      localStorage.setItem(storageKey, JSON.stringify({ ...workspace, revision: cloudRevision, dirty }));
+    } catch { throw new Error('Browser storage is full or unavailable. Nothing was imported. Keep your backup file.'); }
+    localRecoveryAvailable = true;
+    cloudDirty = dirty;
+    const activeChanged = workspace.activeId !== activeId;
+    if (activeChanged) {
+      const parentById = new Map(workspace.folders.map(f => [f.id, f.parentId]));
+      let folder = workspace.tabs.find(n => n.id === workspace.activeId)?.folderId;
+      const visited = new Set();
+      while (folder && !visited.has(folder)) {
+        visited.add(folder);
+        expandedFolders.add(folder);
+        folder = parentById.get(folder);
+      }
+    }
+    useWorkspace(workspace, !activeChanged);
+    $('save-status').textContent = cloudUser ? 'Saved locally; waiting to sync' : 'Saved locally';
+    queueCloudSave();
+    const count = (n, noun) => `${n} ${noun}${n === 1 ? '' : 's'}`;
+    status.textContent = `Imported ${count(result.added, 'note')} and ${count(result.foldersAdded, 'folder')}.` +
+      (result.skipped ? ` Skipped ${count(result.skipped, 'note')} already in this workspace.` : '') +
+      ' Keep your backup until you verify the imported notes.';
+  } catch (error) {
+    status.textContent = error instanceof Error ? error.message : 'Could not import this backup.';
+  } finally {
+    backupImportBusy = false;
+    button.disabled = false;
+  }
+});
+
 async function flushCloud() {
   if (!cloudUser || !cloudReady || cloudConflict || !cloudDirty || cloudWriting) return;
   // Edits subsequently undone back to the last confirmed contents do not

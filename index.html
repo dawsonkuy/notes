@@ -25,7 +25,8 @@
   <script src="/auth.js" defer></script>
   <script src="https://cdn.jsdelivr.net/npm/quill@2.0.3/dist/quill.js" defer></script>
   <script src="/note-features.js" defer></script>
-  <script src="/app.js" defer></script>
+  <script src="/workspace-backup.js?v=1" defer></script>
+  <script src="/app.js?v=web-import-1" defer></script>
 </head>
 <body>
   <main id="notepad" class="notepad">
@@ -59,6 +60,13 @@
         <p id="font-preview" aria-hidden="true">The quick brown fox jumps over the lazy dog.</p>
         <p id="font-status" role="status">Your font is saved on this device.</p>
       </div>
+      <section class="legal-settings" aria-labelledby="backup-title">
+        <h3 id="backup-title">Backups &amp; recovery</h3>
+        <p>Add notes and folders from a BestPad JSON backup. Existing notes are not replaced.</p>
+        <div class="sync-actions"><button id="import-backup" type="button">Import JSON backup</button></div>
+        <input id="backup-file" type="file" accept=".json,application/json" hidden>
+        <p id="backup-status" role="status" aria-live="polite"></p>
+      </section>
       <section class="legal-settings" aria-labelledby="legal-settings-title">
         <h3 id="legal-settings-title">Legal &amp; privacy</h3>
         <div class="legal-settings-links">
