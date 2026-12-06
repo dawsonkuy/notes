@@ -217,7 +217,7 @@ export function useNoteImages(noteId: string, allowed: boolean) {
     return <Figure key={row.id} row={row} busy={pending}
       onScale={scale => local ? changeLocal(() => {
         const updated = {...row, scale};
-        guestPhotos.save(noteId, updated);
+        guestPhotos.setScale(noteId, row.id, scale);
         setRows(current => current.map(item => item.id === row.id ? updated : item));
       }) : mutate('set_note_image_scale', {p_image_id:row.id,p_scale:scale}, () => setRows(current => current.map(item => item.id === row.id ? {...item,scale} : item)))}
       onRemove={() => Alert.alert('Remove image?', local ? 'This removes the photo from this note.' : 'This removes the image from the note on all devices.', [
