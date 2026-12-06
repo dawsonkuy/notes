@@ -46,3 +46,22 @@ test('sealed notes never load and untrusted MIME is not rendered', async () => {
   assert.equal(harness.calls.length,1);
   assert.equal(harness.gallery.children.length,0);
 });
+
+test('portrait size scales against the height cap, with note width also bounding the result', async () => {
+  const harness = setup(async () => ({data:[image]}));
+  harness.panel.open = true;
+  harness.show('owner', {id:'note'});
+  await settle();
+  const [picture, caption] = harness.gallery.children[0].children;
+  const slider = caption.children[0].children[1];
+  picture.naturalWidth = 300;
+  picture.naturalHeight = 600;
+  picture.onload();
+  assert.equal(picture.style.width, 'min(75%, 157.5px)');
+  slider.value = 50; slider.oninput();
+  assert.equal(picture.style.width, 'min(50%, 105px)');
+  picture.naturalWidth = 1200;
+  picture.naturalHeight = 600;
+  picture.onload();
+  assert.equal(picture.style.width, 'min(50%, 420px)');
+});
