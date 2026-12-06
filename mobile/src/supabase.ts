@@ -4,9 +4,11 @@ import { createClient, processLock } from '@supabase/supabase-js';
 import { ConflictError, type Remote } from './workspace';
 import { validWorkspace } from './model';
 // Publishable browser/mobile key only. Never put a service-role key here.
+export const supabaseUrl = process.env.EXPO_PUBLIC_SUPABASE_URL || 'https://pskrlifkffcpggcarnon.supabase.co';
+export const supabasePublishableKey = process.env.EXPO_PUBLIC_SUPABASE_PUBLISHABLE_KEY || 'sb_publishable_ljaQZSpqqx6yFp_GdoaKuQ_gL_bujL6';
 export const supabase = createClient(
-  process.env.EXPO_PUBLIC_SUPABASE_URL || 'https://pskrlifkffcpggcarnon.supabase.co',
-  process.env.EXPO_PUBLIC_SUPABASE_PUBLISHABLE_KEY || 'sb_publishable_ljaQZSpqqx6yFp_GdoaKuQ_gL_bujL6',
+  supabaseUrl,
+  supabasePublishableKey,
   { auth: { storage: AsyncStorage, autoRefreshToken: true, persistSession: true, detectSessionInUrl: false, lock: processLock } }
 );
 export const remote: Remote = {
