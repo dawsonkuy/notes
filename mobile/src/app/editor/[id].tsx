@@ -85,15 +85,32 @@ function NoteEditor({ note, focusOnOpen = false }: { note: Note; focusOnOpen?: b
     const id = photoParagraphs.find(block => block.id === previous)?.id ?? photoParagraphs[index]?.id;
     photosByBlock.set(id, [...(photosByBlock.get(id) || []), row]);
   }
-  const addPhoto = () => {
+  const queuedPhoto = useRef<(() => void) | null>(null);
+  const addPhotoAt = (blockId: string) => {
     const active = blocksRef.current.filter(block => !block.divider);
-    const index = active.findIndex(block => block.id === cursor.current.id);
+    const index = active.findIndex(block => block.id === blockId);
     const target = index < 0 ? active.length - 1 : index;
     const targetId = active[target]?.id;
     void photos.add(photoAnchor(active.map(block => block.text), target), id => {
       newPhoto.current = id;
       if (targetId) setPhotoBlocks(current => ({ ...current, [id]: targetId }));
     });
+  };
+  const addPhoto = () => addPhotoAt(cursor.current.id);
+  const runQueuedPhoto = () => {
+    const action = queuedPhoto.current;
+    queuedPhoto.current = null;
+    action?.();
+  };
+  const addPhotoFromMenu = () => {
+    if (queuedPhoto.current || (photos.canAdd && photos.disabled)) return;
+    const targetId = (slash.current ?? cursor.current).id;
+    queuedPhoto.current = photos.canAdd
+      ? () => addPhotoAt(targetId)
+      : () => Alert.alert('Sign in to add photos', 'Photos are saved with your BestPad account.');
+    dismissInsert();
+    // iOS needs the Add sheet fully dismissed before presenting the photo picker.
+    if (Platform.OS !== 'ios') requestAnimationFrame(runQueuedPhoto);
   };
   const renderPhoto = (row: (typeof photos.rows)[number]) => <View key={row.id} onLayout={event => {
     if (newPhoto.current !== row.id) return;
@@ -431,8 +448,8 @@ function NoteEditor({ note, focusOnOpen = false }: { note: Note; focusOnOpen?: b
         <IconButton label="Dismiss keyboard" name="checkmark" onPress={() => Keyboard.dismiss()} />
       </ScrollView>
     </View>
-    <Modal visible={insertOpen} transparent animationType="fade" onRequestClose={dismissInsert}><Pressable accessibilityRole="button" accessibilityLabel="Close Add menu" onPress={dismissInsert} style={{ flex: 1, justifyContent: 'flex-end', backgroundColor: '#0006' }}><Pressable accessibilityRole="none" onPress={() => undefined} style={{ padding: 20, paddingBottom: Math.max(insets.bottom, 20), maxHeight: '78%', backgroundColor: colors.secondary, borderTopLeftRadius: 24, borderTopRightRadius: 24 }}><Text style={{ color: colors.muted, marginBottom: 10 }}>Add</Text>
-      <ScrollView keyboardShouldPersistTaps="always">{([{ kind: 'bullet-list', label: 'Bulleted list', icon: 'list-outline' }, { kind: 'numbered-list', label: 'Numbered list', icon: 'list-outline' }, { kind: 'checklist', label: 'Checklist', icon: 'checkbox-outline' }, { kind: 'time', label: 'Current time', icon: 'time-outline' }, { kind: 'date', label: 'Current date', icon: 'calendar-outline' }] as const).map(item => <Pressable key={item.kind} accessibilityRole="button" accessibilityLabel={item.label} onPress={() => insert(item.kind)} style={({ pressed }) => [ui.row, { minHeight: 54, borderRadius: 10, backgroundColor: pressed ? colors.selected : 'transparent', opacity: pressed ? .9 : 1, transform: [{ scale: pressed ? .99 : 1 }] }]}><Icon name={item.icon} /><Text style={{ color: colors.font, fontSize: 16 }}>{item.label}</Text></Pressable>)}</ScrollView></Pressable></Pressable></Modal>
+    <Modal visible={insertOpen} transparent animationType="fade" onRequestClose={dismissInsert} onDismiss={runQueuedPhoto}><Pressable accessibilityRole="button" accessibilityLabel="Close Add menu" onPress={dismissInsert} style={{ flex: 1, justifyContent: 'flex-end', backgroundColor: '#0006' }}><Pressable accessibilityRole="none" onPress={() => undefined} style={{ padding: 20, paddingBottom: Math.max(insets.bottom, 20), maxHeight: '78%', backgroundColor: colors.secondary, borderTopLeftRadius: 24, borderTopRightRadius: 24 }}><Text style={{ color: colors.muted, marginBottom: 10 }}>Add</Text>
+      <ScrollView keyboardShouldPersistTaps="always">{([{ kind: 'photo', label: 'Photo', icon: 'image-outline' }, { kind: 'bullet-list', label: 'Bulleted list', icon: 'list-outline' }, { kind: 'numbered-list', label: 'Numbered list', icon: 'list-outline' }, { kind: 'checklist', label: 'Checklist', icon: 'checkbox-outline' }, { kind: 'time', label: 'Current time', icon: 'time-outline' }, { kind: 'date', label: 'Current date', icon: 'calendar-outline' }] as const).map(item => <Pressable key={item.kind} accessibilityRole="button" accessibilityLabel={item.label} disabled={item.kind === 'photo' && photos.canAdd && photos.disabled} onPress={() => item.kind === 'photo' ? addPhotoFromMenu() : insert(item.kind)} style={({ pressed }) => [ui.row, { minHeight: 54, borderRadius: 10, backgroundColor: pressed ? colors.selected : 'transparent', opacity: item.kind === 'photo' && photos.canAdd && photos.disabled ? .45 : pressed ? .9 : 1, transform: [{ scale: pressed ? .99 : 1 }] }]}><Icon name={item.icon} /><Text style={{ color: colors.font, fontSize: 16 }}>{item.label}</Text></Pressable>)}</ScrollView></Pressable></Pressable></Modal>
   </KeyboardAvoidingView></SafeAreaView>;
 }
 export default function Editor() {
