@@ -285,7 +285,7 @@ function renderTabs() {
   }
   const items = features.treeEntries(workspaceValue(), expandedFolders).filter(entry => entry.id !== starter);
   items.forEach(entry => {
-    const item = document.createElement('div'); item.className = 'tab'; item.dataset.entry = entry.id; item.style.marginLeft = `${entry.depth * 18}px`; item.style.width = `calc(100% - ${entry.depth * 18}px)`; item.draggable = false;
+    const item = document.createElement('div'); item.className = 'tab'; item.dataset.kind = entry.kind; item.dataset.entry = entry.id; item.style.marginLeft = `${entry.depth * 18}px`; item.style.width = `calc(100% - ${entry.depth * 18}px)`; item.draggable = false;
     const button = document.createElement('button'); button.type = 'button'; button.draggable = false; button.className = 'library-open';
     const note = tabs.find(note => note.id === entry.id);
     if (note) { button.id = `tab-${note.id}`; button.setAttribute('role', 'tab'); button.setAttribute('aria-selected', String(note.id === activeId)); }
@@ -330,23 +330,28 @@ function showTab() {
   }
 }
 function switchTab(id, keepSidebar = false) { if (!tabs.some(note => note.id === id && !isTrashed(note))) return; save(); activeId = id; showTab(); save(); if (!keepSidebar) setNotesDrawer(false); }
-function addTab(text = '', filename = 'Untitled') {
-  if ($('add-tab').disabled) return;
+function addTab(text = '', filename = 'Untitled', folderId = currentFolder, focusEditor = false) {
+  if ($('add-tab').disabled || (folderId && !folders.some(folder => folder.id === folderId))) return;
+  if (folderId) expandedFolders.add(folderId);
   // A fresh workspace already has one editable starter note. Reuse it.
   const starter = !text && filename === 'Untitled' ? starterNoteId() : null;
   if (starter) {
     // Materialize a deliberate blank note when folders exist; otherwise it stays
     // an internal placeholder until the user begins typing.
     if (folders.length) {
-      tabs = tabs.map(tab => tab.id === starter ? { ...tab, folderId: currentFolder, order: Date.now() } : tab);
+      tabs = tabs.map(tab => tab.id === starter ? { ...tab, folderId, order: Date.now() } : tab);
     }
     switchTab(starter);
     if (richEditor?.isEnabled()) richEditor.focus();
     else if (!$('editor').disabled) $('editor').focus();
     return;
   }
-  save(); const tab = { ...makeTab(text, filename), folderId: currentFolder, order: Date.now() }; tabs.push(tab); activeId = tab.id;
+  save(); const tab = { ...makeTab(text, filename), folderId, order: Date.now() }; tabs.push(tab); activeId = tab.id;
   showTab(); save(); closeMenus(); setNotesDrawer(false);
+  if (focusEditor) {
+    if (richEditor?.isEnabled()) richEditor.focus();
+    else if (!$('editor').disabled) $('editor').focus();
+  }
 }
 $('add-tab').onclick = () => addTab();
 document.addEventListener('click', event => { if (!event.target.closest('.edit-tab, .tab-menu, .add-menu')) closeMenus(); });
@@ -1073,8 +1078,12 @@ $('cancel-move').onclick = () => $('move-dialog').close();
 $('new-folder').onclick = () => { const name = prompt('Folder name:'); if (!name?.trim()) return; save(); folders.push({ id: crypto.randomUUID(), name: name.trim().slice(0, 80), parentId: currentFolder, order: Date.now() }); renderTabs(); save(); };
 function openFolderMenu(entry, anchor) {
   closeMenus(); tabMenu.replaceChildren();
-  [[entry.pinned ? 'Unpin folder' : 'Pin folder', () => togglePin(entry.id)], ['Rename folder', () => { const name = prompt('Folder name:', entry.name); if (name?.trim()) { folders = folders.map(folder => folder.id === entry.id ? { ...folder, name: name.trim().slice(0, 80) } : folder); renderTabs(); save(); } }], ['Delete folder', () => { if (!confirm('Delete this folder? Its notes and subfolders will move to the parent folder.')) return; const next = features.removeFolder(workspaceValue(), entry.id); folders = next.folders; tabs = next.tabs; renderTabs(); save(); }]].forEach(([label, action]) => { const button = document.createElement('button'); button.type = 'button'; button.setAttribute('role', 'menuitem'); button.textContent = label; button.onclick = () => { closeMenus(); action(); }; tabMenu.append(button); });
-  tabMenu.hidden = false; const box = anchor.getBoundingClientRect(); tabMenu.style.left = `${box.left}px`; tabMenu.style.top = `${box.bottom}px`;
+  [['Add note to folder', () => addTab('', 'Untitled', entry.id, true)], [entry.pinned ? 'Unpin folder' : 'Pin folder', () => togglePin(entry.id)], ['Rename folder', () => { const name = prompt('Folder name:', entry.name); if (name?.trim()) { folders = folders.map(folder => folder.id === entry.id ? { ...folder, name: name.trim().slice(0, 80) } : folder); renderTabs(); save(); } }], ['Delete folder', () => { if (!confirm('Delete this folder? Its notes and subfolders will move to the parent folder.')) return; const next = features.removeFolder(workspaceValue(), entry.id); folders = next.folders; tabs = next.tabs; renderTabs(); save(); }]].forEach(([label, action]) => { const button = document.createElement('button'); button.type = 'button'; button.setAttribute('role', 'menuitem'); button.textContent = label; button.onclick = () => { closeMenus(); action(); }; tabMenu.append(button); });
+  tabMenu.hidden = false;
+  const box = anchor.getBoundingClientRect();
+  tabMenu.style.left = Math.max(0, Math.min(box.left, innerWidth - tabMenu.offsetWidth)) + 'px';
+  tabMenu.style.top = Math.max(0, Math.min(box.bottom, innerHeight - tabMenu.offsetHeight)) + 'px';
+  tabMenu.firstElementChild?.focus();
 }
 function isLocked() { return Boolean(storedActive()?.sealed && !unlockedNotes.has(activeId)); }
 function clearNoteKeys() { noteKeyEpoch++; unlockedNotes.forEach(session => session.key.fill(0)); unlockedNotes.clear(); }

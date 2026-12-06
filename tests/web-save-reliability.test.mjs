@@ -148,6 +148,6 @@ test('browser folders do not turn an internal Untitled placeholder into a deleta
 test('browser library hides only its synthetic note and keeps folder rows', () => {
   assert.match(app, /if \(starter && !folders\.length\)/);
   assert.match(app, /treeEntries\(workspaceValue\(\), expandedFolders\)\.filter\(entry => entry\.id !== starter\)/);
-  assert.match(app, /if \(folders\.length\) \{[\s\S]*?folderId: currentFolder, order: Date\.now\(\)/);
+  assert.match(app, /if \(folders\.length\) \{[\s\S]*?folderId, order: Date\.now\(\)/);
   assert.match(app, /const placeholder = starterNoteId\(\)/);
 });

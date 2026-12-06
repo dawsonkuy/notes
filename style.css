@@ -47,13 +47,22 @@ button svg { flex-shrink: 0; }
 .list-caption { padding: 0 9px 10px; color: var(--muted); font-size: 10px; font-weight: 600; letter-spacing: 1.3px; }
 #tabs { position: relative; display: flex; flex-direction: column; flex: 1; min-height: 0; overflow: auto; gap: 5px; padding-bottom: 12px; overscroll-behavior: contain; scrollbar-width: thin; }
 .tab { position: relative; display: flex; align-items: stretch; flex-shrink: 0; width: 100%; border: 1px solid transparent; border-radius: 10px; }
-.tab:has([aria-selected=true]) { background: var(--selected); border-color: var(--soft-border); }
-.tab:hover { background: color-mix(in srgb, var(--selected) 60%, transparent); }
+.tab[data-kind='note'] {
+  background: var(--selected);
+  background: color-mix(in srgb, var(--panel) 92%, var(--text));
+  border-color: var(--soft-border);
+}
+.tab:not(.is-lifted):hover { background: var(--selected); }
+.tab:has([aria-selected=true]):not(.is-lifted) {
+  background: var(--hover);
+  border-color: var(--border);
+}
 .tab:has([aria-selected=true])::before { content: ''; position: absolute; left: -1px; top: 17px; bottom: 17px; width: 3px; background: var(--accent); border-radius: 4px; }
 .tab .library-open { display: flex; flex-direction: column; gap: 5px; flex: 1; min-width: 0; min-height: 76px; text-align: left; border: 0; background: transparent; padding: 15px 6px 15px 15px; cursor: grab; border-radius: 9px; }
 .note-list-title, .note-list-preview { display: block; width: 100%; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
 .note-list-title { font-size: 13px; font-weight: 600; }
 .note-list-preview { color: var(--muted); font-size: 11px; line-height: 1.4; }
+.tab[data-kind='note'] .note-list-preview { color: color-mix(in srgb, var(--text) 80%, var(--panel)); }
 .edit-tab { width: 36px; flex-shrink: 0; align-self: center; height: 36px; display: grid; place-items: center; border: 0; border-radius: 7px; background: transparent; color: var(--muted); margin-right: 4px; }
 .edit-tab:hover { background: var(--hover); color: var(--text); }
 
