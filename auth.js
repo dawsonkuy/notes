@@ -80,11 +80,12 @@
         callbackNotice = callbackError === 'access_denied' && (!callbackErrorCode || callbackErrorCode === 'access_denied')
           ? 'Sign-in was canceled. You can try again or use your email.'
           : 'The sign-in link did not work. Try signing in again.';
+        const hadHashError = callbackHash.has('error');
         for (const key of ['error', 'error_code', 'error_description']) {
           callbackUrl.searchParams.delete(key);
           callbackHash.delete(key);
         }
-        if (callbackHash.size !== new URLSearchParams(callbackUrl.hash.slice(1)).size) {
+        if (hadHashError) {
           callbackUrl.hash = callbackHash.toString();
         }
         window.history.replaceState(window.history.state, '', callbackUrl);
