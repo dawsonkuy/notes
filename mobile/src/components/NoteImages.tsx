@@ -1,7 +1,9 @@
 import React, { useEffect, useRef, useState } from 'react';
-import { Alert, AppState, Image, Keyboard, Text, View } from 'react-native';
+import { Alert, AppState, Image, Keyboard, Platform, Text, View } from 'react-native';
 import Slider from '@react-native-community/slider';
 import { File } from 'expo-file-system';
+import { randomUUID } from 'expo-crypto';
+import { guestPhotos } from '../guestPhotos';
 import * as Picker from 'expo-image-picker';
 import { ImageManipulator, SaveFormat } from 'expo-image-manipulator';
 import { useBestpad } from '../context';
@@ -57,8 +59,9 @@ async function preparePhoto(asset: Picker.ImagePickerAsset) {
   } finally { context.release(); }
   throw new Error('Could not prepare image');
 }
-function valid(row: Row) {
-  return row && typeof row.id === 'string' && typeof row.filename === 'string' &&
+function valid(value: unknown): value is Row {
+  const row = value as Row;
+  return Boolean(row) && typeof row.id === 'string' && typeof row.filename === 'string' &&
     ['image/jpeg', 'image/png'].includes(row.media_type) && Number.isInteger(row.scale) &&
     row.scale >= 25 && row.scale <= 100 && typeof row.data === 'string' &&
     row.data.length <= 2796204 && /^[A-Za-z0-9+/]+={0,2}$/.test(row.data);
@@ -109,10 +112,13 @@ function Figure({ row, onScale, onRemove, busy }: { row: Row; onScale: (scale: n
 }
 export function useNoteImages(noteId: string, allowed: boolean) {
   const { snapshot, store } = useBestpad();
-  const user = allowed ? snapshot.user : null;
+  const user = snapshot.user;
+  const local = allowed && !user && Platform.OS !== 'web';
+  const canAdd = allowed && (Boolean(user) || local);
   const [rows, setRows] = useState<Row[]>([]);
   const [notice, setNotice] = useState('');
   const [pending, setPending] = useState(false);
+  const [localReady, setLocalReady] = useState(false);
   const active = useRef(false); const busy = useRef(false); const version = useRef(0);
   const picking = useRef(false);
   const current = () => active.current && store.getSnapshot().user === user;
@@ -127,13 +133,14 @@ export function useNoteImages(noteId: string, allowed: boolean) {
     active.current = true;
     const load = async () => {
       const v = ++version.current;
-      if (!user || busy.current) return;
+      if (!canAdd || busy.current || picking.current) return;
       try {
-        const next = await list();
+        const next = local ? await guestPhotos.list(noteId) : await list();
         if (v !== version.current || !current()) return;
         if (!Array.isArray(next) || !next.every(valid)) throw new Error('Unexpected image response');
-        setRows(next); setNotice('');
+        setRows(next); setLocalReady(true); setNotice('');
       } catch (error) {
+        if (v === version.current && current() && local) { setNotice('Could not read photos saved on this device.'); return; }
         if (v === version.current && current() && (error as {code?:string})?.code !== 'PGRST202' &&
           !/synced, unprotected/.test((error as { message?: string })?.message || '')) setNotice(friendly(error));
       }
@@ -143,7 +150,7 @@ export function useNoteImages(noteId: string, allowed: boolean) {
     return () => { active.current = false; sub.remove(); };
     // Editor keys this component by account and note; both are also dependencies here.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [noteId, user]);
+  }, [noteId, user, allowed]);
   async function mutate(name: string, args: Record<string, unknown>, after?: (result: unknown) => void) {
     if (!user || busy.current || !current()) return false;
     busy.current = true; version.current++; setPending(true); setNotice('Saving image…');
@@ -156,8 +163,15 @@ export function useNoteImages(noteId: string, allowed: boolean) {
       return false;
     } finally { busy.current = false; if (current()) setPending(false); }
   }
+  async function changeLocal(change: () => void) {
+    if (!current() || !store.canEditGuestPhotos(noteId) || busy.current || !localReady) return false;
+    busy.current = true; version.current++; setPending(true);
+    try { change(); setNotice(''); return true; }
+    catch { setNotice('Could not save the photo change on this device.'); return false; }
+    finally { busy.current = false; if (current()) setPending(false); }
+  }
   async function add(anchor: PhotoAnchor, inserted: (id: string) => void) {
-    if (!user || busy.current || picking.current || rows.length >= 4) return;
+    if (!canAdd || busy.current || picking.current || rows.length >= 4 || (local && !localReady)) return;
     picking.current = true;
     Keyboard.dismiss();
     try {
@@ -169,11 +183,24 @@ export function useNoteImages(noteId: string, allowed: boolean) {
       setPending(true); setNotice('Preparing image…');
       const { data, type } = await preparePhoto(image);
       if (!current()) return;
+      const filename = image.fileName || 'Photo';
+      if (local) {
+        try {
+          if (!await store.prepareGuestPhoto(noteId) || !current()) return;
+        } catch { if (current()) setNotice('Could not save this note on the device.'); return; }
+        const row: Row = { id: randomUUID(), filename, media_type: type, scale: 75, data,
+          anchor_paragraph: anchor.paragraph, anchor_context: anchor.context };
+        await changeLocal(() => {
+          guestPhotos.save(noteId, row);
+          inserted(row.id);
+          setRows(current => [...current, row]);
+        });
+        return;
+      }
       const workspace = store.getSnapshot().workspace;
       const note = workspace.tabs.find(item => item.id === noteId);
       if (note && starterNoteId(workspace) === noteId) store.updateNote({...note, order: Date.now()});
       await store.flush();
-      const filename = image.fileName || 'Photo';
       await mutate('add_inline_note_image', {
         p_filename:filename,p_media_type:type,p_data:data,
         p_anchor_paragraph:anchor.paragraph,p_anchor_context:anchor.context,
@@ -188,11 +215,17 @@ export function useNoteImages(noteId: string, allowed: boolean) {
   }
   function render(row: Row) {
     return <Figure key={row.id} row={row} busy={pending}
-      onScale={scale => mutate('set_note_image_scale', {p_image_id:row.id,p_scale:scale}, () => setRows(current => current.map(item => item.id === row.id ? {...item,scale} : item)))}
-      onRemove={() => Alert.alert('Remove image?', 'This removes the image from the note on all devices.', [
+      onScale={scale => local ? changeLocal(() => {
+        const updated = {...row, scale};
+        guestPhotos.save(noteId, updated);
+        setRows(current => current.map(item => item.id === row.id ? updated : item));
+      }) : mutate('set_note_image_scale', {p_image_id:row.id,p_scale:scale}, () => setRows(current => current.map(item => item.id === row.id ? {...item,scale} : item)))}
+      onRemove={() => Alert.alert('Remove image?', local ? 'This removes the photo from this note.' : 'This removes the image from the note on all devices.', [
         {text:'Cancel',style:'cancel'},
-        {text:'Remove',style:'destructive',onPress:() => { void mutate('remove_note_image',{p_image_id:row.id},() => setRows(current => current.filter(item => item.id !== row.id))); }},
+        {text:'Remove',style:'destructive',onPress:() => { const remove = () => setRows(current => current.filter(item => item.id !== row.id));
+          if (local) void changeLocal(() => { guestPhotos.removePhoto(noteId, row.id); remove(); });
+          else void mutate('remove_note_image', {p_image_id:row.id}, remove); }},
       ])} />;
   }
-  return { rows: user ? rows : [], canAdd: Boolean(user), disabled: pending || rows.length >= 4, add, notice, render };
+  return { rows: canAdd ? rows : [], canAdd, disabled: pending || rows.length >= 4 || (local && !localReady), add, notice, render };
 }
