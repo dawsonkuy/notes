@@ -1,6 +1,5 @@
-import React, { useEffect, useRef, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { Alert, AppState, Image, Keyboard, Platform, Text, View } from 'react-native';
-import Slider from '@react-native-community/slider';
 import { File } from 'expo-file-system';
 import { randomUUID } from 'expo-crypto';
 import { guestPhotos } from '../guestPhotos';
@@ -11,7 +10,7 @@ import { supabase } from '../supabase';
 import { starterNoteId } from '../model';
 import { Pressable } from './HapticPressable';
 import type { PhotoAnchor } from '../notePhotoAnchor';
-import { fitNoteImage } from '../noteImagePresentation';
+import { fitNoteImage, photoCornerScale } from '../noteImagePresentation';
 
 type Row = { id: string; filename: string; media_type: 'image/jpeg' | 'image/png'; scale: number; data: string; anchor_paragraph?: number | null; anchor_context?: string | null };
 const STORAGE_BYTES = 2 * 1024 * 1024;
@@ -87,27 +86,87 @@ function Action({ label, onPress, disabled }: { label: string; onPress: () => vo
     <Text style={{ color: colors.font }}>{label}</Text>
   </Pressable>;
 }
+const PHOTO_CORNERS = [
+  { name: 'top left', x: -1, y: -1 }, { name: 'top right', x: 1, y: -1 },
+  { name: 'bottom left', x: -1, y: 1 }, { name: 'bottom right', x: 1, y: 1 },
+] as const;
+type PhotoCorner = typeof PHOTO_CORNERS[number];
+const HANDLE_TARGET = 36;
+const PHOTO_INSET = HANDLE_TARGET / 2;
+function ResizeHandle({ corner, disabled, scale, start, move, end, cancel, adjust }: {
+  corner: PhotoCorner; disabled: boolean; scale: number; start: () => void;
+  move: (corner: PhotoCorner, dx: number, dy: number) => void;
+  end: (corner: PhotoCorner, dx: number, dy: number) => void; cancel: () => void;
+  adjust: (delta: number) => void;
+}) {
+  const origin = useRef<{x: number; y: number} | null>(null);
+  return <View onStartShouldSetResponder={() => !disabled}
+    onResponderGrant={event => { origin.current = { x: event.nativeEvent.pageX, y: event.nativeEvent.pageY }; start(); }}
+    onResponderMove={event => {
+      const point = origin.current;
+      if (point) move(corner, event.nativeEvent.pageX - point.x, event.nativeEvent.pageY - point.y);
+    }}
+    onResponderRelease={event => {
+      const point = origin.current;
+      origin.current = null;
+      if (point) end(corner, event.nativeEvent.pageX - point.x, event.nativeEvent.pageY - point.y);
+    }}
+    onResponderTerminate={() => { origin.current = null; cancel(); }}
+    onResponderTerminationRequest={() => false} accessible accessibilityRole="adjustable"
+    accessibilityLabel={`Resize photo, ${corner.name}`} accessibilityState={{ disabled }}
+    accessibilityValue={{ min: 25, max: 100, now: scale }}
+    accessibilityActions={[{ name: 'increment', label: 'Make larger' }, { name: 'decrement', label: 'Make smaller' }]}
+    onAccessibilityAction={event => {
+      if (disabled) return;
+      if (event.nativeEvent.actionName === 'increment') adjust(5);
+      if (event.nativeEvent.actionName === 'decrement') adjust(-5);
+    }}
+    style={{ position: 'absolute', zIndex: 1, width: HANDLE_TARGET, height: HANDLE_TARGET,
+      ...(corner.x < 0 ? { left: 0 } : { right: 0 }), ...(corner.y < 0 ? { top: 0 } : { bottom: 0 }),
+      alignItems: 'center', justifyContent: 'center', opacity: disabled ? .5 : 1 }}>
+    <View pointerEvents="none" style={{ width: 11, height: 11, backgroundColor: '#1478f4', borderColor: '#fff', borderWidth: 1, borderRadius: 1 }} />
+  </View>;
+}
 function Figure({ row, onScale, onRemove, busy }: { row: Row; onScale: (scale: number) => Promise<boolean>; onRemove: () => void; busy: boolean }) {
-  const { colors } = useBestpad();
-  const [ratio, setRatio] = useState(1.4);
-  const [availableWidth, setAvailableWidth] = useState(1);
+  const [ratio, setRatio] = useState(1);
+  const [availableWidth, setAvailableWidth] = useState(0);
   const [draftScale, setDraftScale] = useState<number | null>(null);
+  const drag = useRef<{ scale: number; width: number; height: number } | null>(null);
+  const saving = useRef(false);
+  const source = useMemo(() => ({ uri: `data:${row.media_type};base64,${row.data}` }), [row.data, row.media_type]);
   const scale = draftScale ?? row.scale;
-  const display = fitNoteImage(availableWidth, ratio, scale);
-  return <View onLayout={event => setAvailableWidth(event.nativeEvent.layout.width)} style={{ marginTop: 10, gap: 4 }}>
-    <Image accessible accessibilityLabel={row.filename} source={{ uri: `data:${row.media_type};base64,${row.data}` }}
-      resizeMode="contain" onLoad={event => {
-        const { width, height } = event.nativeEvent.source;
-        if (width > 0 && height > 0) setRatio(width / height);
-      }} style={{ ...display, borderRadius: 8 }} />
-    <View style={{ flexDirection: 'row', alignItems: 'center' }}>
-      <Text style={{ color: colors.muted }}>Size: {scale}%</Text>
-      <Slider accessibilityLabel={`Size of ${row.filename}`} style={{ flex: 1, minHeight: 44, marginHorizontal: 8 }}
-        minimumValue={25} maximumValue={100} step={5} value={row.scale} disabled={busy}
-        minimumTrackTintColor={colors.font} maximumTrackTintColor={colors.border}
-        onValueChange={setDraftScale} onSlidingComplete={value => { void onScale(value).finally(() => setDraftScale(null)); }} />
-      <Action label="Remove" onPress={onRemove} disabled={busy} />
+  const photoWidth = Math.max(1, availableWidth - PHOTO_INSET * 2);
+  const full = fitNoteImage(photoWidth, ratio, 100);
+  const display = fitNoteImage(photoWidth, ratio, scale);
+  function measure(width: number, height: number) {
+    if (width > 0 && height > 0) setRatio(width / height);
+  }
+  function finish(next: number) {
+    if (saving.current || busy || next === row.scale) { setDraftScale(null); return; }
+    saving.current = true;
+    setDraftScale(next);
+    void onScale(next).finally(() => { saving.current = false; setDraftScale(null); });
+  }
+  function start() { if (!saving.current && !busy) drag.current = { scale: row.scale, ...full }; }
+  function move(corner: PhotoCorner, dx: number, dy: number) {
+    const from = drag.current;
+    if (from) setDraftScale(photoCornerScale(from.scale, from.width, from.height, corner, dx, dy));
+  }
+  function end(corner: PhotoCorner, dx: number, dy: number) {
+    const from = drag.current;
+    drag.current = null;
+    if (from) finish(photoCornerScale(from.scale, from.width, from.height, corner, dx, dy));
+  }
+  return <View onLayout={event => setAvailableWidth(event.nativeEvent.layout.width)} style={{ marginTop: 6 }}>
+    <View style={{ width: display.width + PHOTO_INSET * 2, height: display.height + PHOTO_INSET * 2,
+      alignSelf: 'center', padding: PHOTO_INSET }}>
+      <Image accessible accessibilityLabel={row.filename} source={source} resizeMode="contain"
+        onLoad={event => measure(event.nativeEvent.source.width, event.nativeEvent.source.height)} style={display} />
+      {PHOTO_CORNERS.map(corner => <ResizeHandle key={corner.name} corner={corner} scale={scale} disabled={busy}
+        start={start} move={move} end={end} cancel={() => { drag.current = null; setDraftScale(null); }}
+        adjust={delta => finish(Math.max(25, Math.min(100, row.scale + delta)))} />)}
     </View>
+    <View style={{ alignItems: 'flex-end' }}><Action label="Remove" onPress={onRemove} disabled={busy} /></View>
   </View>;
 }
 export function useNoteImages(noteId: string, allowed: boolean) {
@@ -175,7 +234,7 @@ export function useNoteImages(noteId: string, allowed: boolean) {
     picking.current = true;
     Keyboard.dismiss();
     try {
-      const picked = await Picker.launchImageLibraryAsync({mediaTypes:['images'], quality:.8,
+      const picked = await Picker.launchImageLibraryAsync({mediaTypes:['images'], allowsEditing: false, quality:.8,
         preferredAssetRepresentationMode:Picker.UIImagePickerPreferredAssetRepresentationMode.Compatible});
       if (picked.canceled || !current()) return;
       const image = picked.assets[0];
