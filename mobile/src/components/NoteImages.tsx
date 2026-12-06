@@ -3,6 +3,7 @@ import { Alert, AppState, Image, Keyboard, Platform, Text, View } from 'react-na
 import { File } from 'expo-file-system';
 import { randomUUID } from 'expo-crypto';
 import { guestPhotos } from '../guestPhotos';
+import { isOriginalPhotoType, originalPhotoType, type OriginalPhotoType } from '../originalPhotoType';
 import * as Picker from 'expo-image-picker';
 import { ImageManipulator, SaveFormat } from 'expo-image-manipulator';
 import { useBestpad } from '../context';
@@ -12,7 +13,7 @@ import { Pressable } from './HapticPressable';
 import type { PhotoAnchor } from '../notePhotoAnchor';
 import { fitNoteImage, photoCornerScale } from '../noteImagePresentation';
 
-type Row = { id: string; filename: string; media_type: 'image/jpeg' | 'image/png'; scale: number; data: string; uri?: string; anchor_paragraph?: number | null; anchor_context?: string | null };
+type Row = { id: string; filename: string; media_type: OriginalPhotoType; scale: number; data: string; uri?: string; anchor_paragraph?: number | null; anchor_context?: string | null };
 const STORAGE_BYTES = 2 * 1024 * 1024;
 const MAX_BASE64 = 4 * Math.ceil(STORAGE_BYTES / 3);
 const MAX_INPUT_BYTES = 50 * 1024 * 1024;
@@ -21,29 +22,14 @@ const MAX_INPUT_PIXELS = 60000000;
 function mediaType(data: string): Row['media_type'] | null {
   return data.startsWith('/9j/') ? 'image/jpeg' : data.startsWith('iVBORw0KGgo') ? 'image/png' : null;
 }
-function assetKind(asset: Picker.ImagePickerAsset) {
-  const name = asset.fileName || asset.uri;
-  return asset.mimeType === 'image/png' || /\.png$/i.test(name) ? 'image/png'
-    : asset.mimeType === 'image/jpeg' || /\.jpe?g$/i.test(name) ? 'image/jpeg' : null;
-}
-async function prepareLocalPhoto(asset: Picker.ImagePickerAsset): Promise<{ uri: string; type: Row['media_type'] }> {
+function prepareLocalOriginal(asset: Picker.ImagePickerAsset) {
   const file = new File(asset.uri);
-  const longest = Math.max(asset.width, asset.height);
-  if (!longest || !file.size || file.size > MAX_INPUT_BYTES || asset.width * asset.height > MAX_INPUT_PIXELS ||
-      /gif|svg/i.test(asset.mimeType || '') || /\.(?:gif|svg)$/i.test(asset.fileName || '')) throw new Error('Unsupported local photo');
-  const kind = assetKind(asset);
-  // Keep ordinary Photos-library JPEGs and screenshots byte-for-byte on the device.
-  if (kind && file.size <= 12 * 1024 * 1024 && asset.width * asset.height <= 24000000) return { uri: asset.uri, type: kind };
-  const type = kind === 'image/png' || /png|webp|avif/i.test(asset.mimeType || '') ? 'image/png' : 'image/jpeg';
-  const context = ImageManipulator.manipulate(asset.uri);
-  try {
-    if (longest > 3200) context.resize(asset.width >= asset.height ? { width: 3200, height: null } : { width: null, height: 3200 });
-    const rendered = await context.renderAsync();
-    try {
-      const saved = await rendered.saveAsync({ format: type === 'image/png' ? SaveFormat.PNG : SaveFormat.JPEG, compress: 0.98 });
-      return { uri: saved.uri, type };
-    } finally { rendered.release(); }
-  } finally { context.release(); }
+  const type = originalPhotoType(asset.uri, asset.fileName, asset.mimeType);
+  if (!type) throw new Error('Use a JPG, PNG, HEIC or HEIF for an original-quality photo.');
+  if (!file.size) throw new Error('Could not read the original photo from Photos.');
+  if (file.size > MAX_INPUT_BYTES || asset.width * asset.height > MAX_INPUT_PIXELS)
+    throw new Error('This original is too large to add without resizing.');
+  return { uri: asset.uri, type };
 }
 async function preparePhoto(asset: Picker.ImagePickerAsset) {
   const file = asset.file || new File(asset.uri);
@@ -85,7 +71,7 @@ async function preparePhoto(asset: Picker.ImagePickerAsset) {
 function valid(value: unknown, local: boolean): value is Row {
   const row = value as Row;
   return Boolean(row) && typeof row.id === 'string' && typeof row.filename === 'string' &&
-    ['image/jpeg', 'image/png'].includes(row.media_type) && Number.isInteger(row.scale) &&
+    isOriginalPhotoType(row.media_type) && (local || row.media_type === 'image/jpeg' || row.media_type === 'image/png') && Number.isInteger(row.scale) &&
     row.scale >= 25 && row.scale <= 100 && typeof row.data === 'string' &&
     ((local && typeof row.uri === 'string' && row.uri.startsWith('file://')) ||
      (row.data.length <= MAX_BASE64 && /^[A-Za-z0-9+/]+={0,2}$/.test(row.data)));
@@ -194,7 +180,13 @@ function Figure({ row, onScale, onRemove, busy, lockScroll }: { row: Row; onScal
         lockScroll={lockScroll} start={start} move={move} end={end} cancel={() => { drag.current = null; setDraftScale(null); }}
         adjust={delta => finish(Math.max(25, Math.min(100, row.scale + delta)))} />)}
     </View>
-    <View style={{ alignItems: 'flex-end' }}><Action label="Remove" onPress={onRemove} disabled={busy} /></View>
+    <View style={{ flexDirection: 'row', justifyContent: 'flex-end' }}>
+      {row.uri && Platform.OS === 'ios' ? <Action label="View original" disabled={busy} onPress={() => {
+        const file = new File(row.uri!);
+        void file.preview().catch(() => Alert.alert('Could not open photo', 'The original is still saved in the note.'));
+      }} /> : null}
+      <Action label="Remove" onPress={onRemove} disabled={busy} />
+    </View>
   </View>;
 }
 export function useNoteImages(noteId: string, allowed: boolean, lockScroll: (locked: boolean) => void) {
@@ -263,14 +255,17 @@ export function useNoteImages(noteId: string, allowed: boolean, lockScroll: (loc
     Keyboard.dismiss();
     try {
       const picked = await Picker.launchImageLibraryAsync({mediaTypes:['images'], allowsEditing: false, quality:1,
-        preferredAssetRepresentationMode:Picker.UIImagePickerPreferredAssetRepresentationMode.Compatible});
+        preferredAssetRepresentationMode:Picker.UIImagePickerPreferredAssetRepresentationMode.Current});
       if (picked.canceled || !current()) return;
       const image = picked.assets[0];
       if (!image) return;
       setPending(true); setNotice('Preparing image…');
       const filename = image.fileName || 'Photo';
       if (local) {
-        const { uri, type } = await prepareLocalPhoto(image);
+        let original: ReturnType<typeof prepareLocalOriginal>;
+        try { original = prepareLocalOriginal(image); }
+        catch (error) { if (current()) setNotice(error instanceof Error ? error.message : 'Could not read the original photo.'); return; }
+        const { uri, type } = original;
         try {
           if (!current() || !await store.prepareGuestPhoto(noteId) || !current()) return;
         } catch { if (current()) setNotice('Could not save this note on the device.'); return; }
