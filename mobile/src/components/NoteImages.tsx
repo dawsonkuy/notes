@@ -3,13 +3,59 @@ import { Alert, AppState, Image, Keyboard, Text, View } from 'react-native';
 import Slider from '@react-native-community/slider';
 import { File } from 'expo-file-system';
 import * as Picker from 'expo-image-picker';
+import { ImageManipulator, SaveFormat } from 'expo-image-manipulator';
 import { useBestpad } from '../context';
 import { supabase } from '../supabase';
 import { starterNoteId } from '../model';
 import { Pressable } from './HapticPressable';
+import { fitNoteImage } from '../noteImagePresentation';
 
 type Row = { id: string; filename: string; media_type: 'image/jpeg' | 'image/png'; scale: number; data: string };
-const LIMIT = 2 * 1024 * 1024;
+const STORAGE_BYTES = 2 * 1024 * 1024;
+const MAX_BASE64 = 4 * Math.ceil(STORAGE_BYTES / 3);
+const MAX_INPUT_BYTES = 50 * 1024 * 1024;
+const MAX_INPUT_PIXELS = 60000000;
+
+function mediaType(data: string) {
+  return data.startsWith('/9j/') ? 'image/jpeg' : data.startsWith('iVBORw0KGgo') ? 'image/png' : null;
+}
+async function preparePhoto(asset: Picker.ImagePickerAsset) {
+  const file = asset.file || new File(asset.uri);
+  const longest = Math.max(asset.width, asset.height);
+  if (!longest || file.size > MAX_INPUT_BYTES || asset.width * asset.height > MAX_INPUT_PIXELS ||
+      /gif|svg/i.test(asset.mimeType || '') || /\.(?:gif|svg)$/i.test(asset.fileName || '')) {
+    throw new Error('Image cannot be processed safely');
+  }
+  if (file.size > 0 && file.size <= STORAGE_BYTES && longest <= 1680) {
+    const raw = asset.file
+      ? await new Promise<string>((resolve, reject) => {
+        const reader = new FileReader();
+        reader.onload = () => resolve(String(reader.result).split(',')[1]);
+        reader.onerror = reject; reader.readAsDataURL(asset.file!);
+      })
+      : await (file as File).base64();
+    const type = mediaType(raw);
+    if (type && raw.length <= MAX_BASE64) return {data:raw,type};
+  }
+  // Keep transparency for PNG/WebP/AVIF; Photos-compatible HEIC still becomes JPEG.
+  const alpha = /png|webp|avif/i.test(asset.mimeType || '') || /\.(?:png|webp|avif)$/i.test(asset.fileName || asset.uri);
+  const format = alpha ? SaveFormat.PNG : SaveFormat.JPEG;
+  const context = ImageManipulator.manipulate(asset.uri);
+  try {
+    for (const edge of [1680, 1200, 840, 640]) {
+      context.reset();
+      if (longest > edge) context.resize(asset.width >= asset.height ? {width:edge,height:null} : {width:null,height:edge});
+      const rendered = await context.renderAsync();
+      try {
+        const saved = await rendered.saveAsync({format,compress:.84,base64:true});
+        const data = saved.base64 || '';
+        const type = mediaType(data);
+        if (data && type && data.length <= MAX_BASE64) return {data,type};
+      } finally { rendered.release(); }
+    }
+  } finally { context.release(); }
+  throw new Error('Could not prepare image');
+}
 function valid(row: Row) {
   return row && typeof row.id === 'string' && typeof row.filename === 'string' &&
     ['image/jpeg', 'image/png'].includes(row.media_type) && Number.isInteger(row.scale) &&
@@ -27,7 +73,8 @@ function friendly(error: unknown) {
   const { message = '', code } = (error || {}) as { message?: string; code?: string };
   if (code === 'PGRST202') return 'Images aren’t available on this server yet.';
   if (/synced, unprotected/.test(message)) return 'Save this note to the cloud first, then try again.';
-  if (/valid JPG|larger than|four images|up to 40|16 megapixels/.test(message)) return message;
+  if (/four images|up to 40/.test(message)) return message;
+  if (/valid JPG|larger than|16 megapixels/.test(message)) return 'This image could not be saved. Try another photo.';
   return 'Could not sync note images. Check your connection and try again.';
 }
 function Action({ label, onPress, disabled }: { label: string; onPress: () => void; disabled?: boolean }) {
@@ -39,14 +86,16 @@ function Action({ label, onPress, disabled }: { label: string; onPress: () => vo
 function Figure({ row, onScale, onRemove, busy }: { row: Row; onScale: (scale: number) => Promise<boolean>; onRemove: () => void; busy: boolean }) {
   const { colors } = useBestpad();
   const [ratio, setRatio] = useState(1.4);
+  const [availableWidth, setAvailableWidth] = useState(1);
   const [draftScale, setDraftScale] = useState<number | null>(null);
   const scale = draftScale ?? row.scale;
-  return <View style={{ marginTop: 10, gap: 4 }}>
+  const display = fitNoteImage(availableWidth, ratio, scale);
+  return <View onLayout={event => setAvailableWidth(event.nativeEvent.layout.width)} style={{ marginTop: 10, gap: 4 }}>
     <Image accessible accessibilityLabel={row.filename} source={{ uri: `data:${row.media_type};base64,${row.data}` }}
       resizeMode="contain" onLoad={event => {
         const { width, height } = event.nativeEvent.source;
         if (width > 0 && height > 0) setRatio(width / height);
-      }} style={{ width: `${scale}%`, aspectRatio: ratio, maxHeight: 500, borderRadius: 8 }} />
+      }} style={{ ...display, borderRadius: 8 }} />
     <View style={{ flexDirection: 'row', alignItems: 'center' }}>
       <Text style={{ color: colors.muted }}>Size: {scale}%</Text>
       <Slider accessibilityLabel={`Size of ${row.filename}`} style={{ flex: 1, minHeight: 44, marginHorizontal: 8 }}
@@ -107,20 +156,9 @@ export function NoteImages({ noteId }: { noteId: string }) {
       if (picked.canceled || !current()) return;
       const image = picked.assets[0];
       if (!image) return;
-      const file = image.file || new File(image.uri);
-      if (!file.size || file.size > LIMIT || image.width * image.height > 16000000) {
-        setNotice('Choose a JPG or PNG no larger than 2 MB and 16 megapixels.'); return;
-      }
-      const data = image.file
-        ? await new Promise<string>((resolve,reject) => {
-          const reader = new FileReader();
-          reader.onload = () => resolve(String(reader.result).split(',')[1]);
-          reader.onerror = reject; reader.readAsDataURL(image.file!);
-        })
-        : await (file as File).base64();
+      setPending(true); setNotice('Preparing image…');
+      const { data, type } = await preparePhoto(image);
       if (!current()) return;
-      const type = data.startsWith('/9j/') ? 'image/jpeg' : data.startsWith('iVBORw0KGgo') ? 'image/png' : null;
-      if (!type || data.length > 2796204) { setNotice('Choose a JPG or PNG no larger than 2 MB.'); return; }
       const workspace = store.getSnapshot().workspace;
       const note = workspace.tabs.find(item => item.id === noteId);
       if (note && starterNoteId(workspace) === noteId) store.updateNote({...note, order: Date.now()});
@@ -131,7 +169,8 @@ export function NoteImages({ noteId }: { noteId: string }) {
         const next = await rpc<Row[]>('list_note_images', {p_note_id:noteId});
         if (v === version.current && current() && Array.isArray(next) && next.every(valid)) setRows(next);
       }
-    } catch { if (current()) setNotice('Could not load that image. Try again.'); }
+    } catch { if (current()) setNotice('Could not prepare that image. Try a JPG or PNG copy.'); }
+    finally { if (current()) setPending(false); }
   }
   if (!user) return null;
   return <View style={{ borderTopWidth: 1, borderColor: colors.border, marginTop: 20, paddingTop: 8 }}>
@@ -139,7 +178,7 @@ export function NoteImages({ noteId }: { noteId: string }) {
       <Text accessibilityRole="header" style={{ color:colors.font, fontWeight:'600' }}>Note images</Text>
       <Action label="Add image" onPress={() => { void add(); }} disabled={pending || rows.length >= 4} />
     </View>
-    <Text style={{ color:colors.muted, fontSize:12 }}>JPG or PNG, up to 2 MB each. Images sync across devices.</Text>
+    <Text style={{ color:colors.muted, fontSize:12 }}>Use the slider to fit photos on the page. At 100%, they fit the note width and are no taller than 420 points.</Text>
     {notice ? <Text accessibilityRole="alert" style={{color:colors.font, marginTop:5}}>{notice}</Text> : null}
     {rows.map(row => <Figure key={row.id} row={row} busy={pending}
       onScale={scale => mutate('set_note_image_scale', {p_image_id:row.id,p_scale:scale}, () => setRows(current => current.map(item => item.id === row.id ? {...item,scale} : item)))}

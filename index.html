@@ -26,8 +26,8 @@
   <script src="https://cdn.jsdelivr.net/npm/quill@2.0.3/dist/quill.js" defer></script>
   <script src="/note-features.js" defer></script>
   <script src="/workspace-backup.js?v=1" defer></script>
-  <link rel="stylesheet" href="/note-images.css">
-  <script src="/note-images.js" defer></script>
+  <link rel="stylesheet" href="/note-images.css?v=display-size">
+  <script src="/note-images.js?v=display-size" defer></script>
   <script src="/app.js?v=note-images-1" defer></script>
 </head>
 <body>
@@ -182,8 +182,8 @@
         </div>
         <details id="note-images" class="note-images" hidden>
           <summary>Note images</summary>
-          <div class="note-image-actions"><button id="add-note-image" type="button">Add image</button><button id="reload-note-images" type="button">Refresh</button><input type="file" id="note-image-input" accept="image/jpeg,image/png" hidden></div>
-          <p>JPG or PNG, up to 2 MB each. Images sync with your account and aren’t included in text exports.</p>
+          <div class="note-image-actions"><button id="add-note-image" type="button">Add image</button><button id="reload-note-images" type="button">Refresh</button><input type="file" id="note-image-input" accept="image/jpeg,image/png,image/webp,image/avif,image/heic,image/heif,.heic,.heif" hidden></div>
+          <p>Use the size slider to fit photos on the page. At 100%, they fit the note width and are no taller than 420 px. Images aren’t included in text exports.</p>
           <p id="note-image-status" role="status"></p>
           <div id="note-image-gallery" class="note-image-gallery"></div>
         </details>
