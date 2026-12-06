@@ -10,7 +10,8 @@
     "ios": {
       "supportsTablet": false,
       "bundleIdentifier": "app.bestpad.mobile",
-      "infoPlist": {}
+      "infoPlist": {},
+      "usesAppleSignIn": true
     },
     "android": {
       "package": "app.bestpad.mobile",
@@ -35,7 +36,9 @@
         {
           "faceIDPermission": "Allow Bestpad to use Face ID to unlock your protected notes."
         }
-      ]
+      ],
+      "expo-apple-authentication",
+      "expo-web-browser"
     ]
   }
 }
