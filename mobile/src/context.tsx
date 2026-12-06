@@ -6,12 +6,13 @@ import { randomUUID, getRandomBytes } from 'expo-crypto';
 import type { Session } from '@supabase/supabase-js';
 import { supabase, remote } from './supabase';
 import { WorkspaceStore } from './workspace';
+import { guestPhotos } from './guestPhotos';
 import { initialAppearance, palette, restoreAppearance, type Appearance } from './appearance';
 import { biometricPromptInProgress, noteAppBackgrounded } from './biometric';
 import { shouldLockNotes } from './appLockPolicy';
 function useBestpadValue() {
   const systemMode = useColorScheme() === 'light' ? 'light' : 'dark';
-  const store = useMemo(() => new WorkspaceStore(AsyncStorage, remote, randomUUID, getRandomBytes), []);
+  const store = useMemo(() => new WorkspaceStore(AsyncStorage, remote, randomUUID, getRandomBytes, Platform.OS === 'web' ? undefined : guestPhotos), []);
   const snapshot = useSyncExternalStore(store.subscribe, store.getSnapshot, store.getSnapshot);
   const [session, setSession] = useState<Session | null>(null), [authReady, setAuthReady] = useState(false);
   const [appearance, setAppearance] = useState<Appearance>(() => initialAppearance(systemMode));

@@ -16,6 +16,7 @@ export function withDeadline<T>(operation: Promise<T>, milliseconds = 15000): Pr
 }
 export type Snapshot = { workspace: Workspace; loading: boolean; status: Status; user: string | null };
 type Cache = Workspace & { revision: number | null; dirty: boolean };
+type GuestPhotos = { has(noteId: string): boolean; removeNote(noteId: string): void };
 export class WorkspaceStore {
   private listeners = new Set<() => void>();
   private refreshing = false; private generation = 0; private connectionRequest = 0; private revision: number | null = null; private dirty = false; private ready = false; private writing = false; private conflict = false;
@@ -23,7 +24,8 @@ export class WorkspaceStore {
   private snapshot: Snapshot;
   private keyEpoch = 0;
   private keys = new Map<string, Uint8Array>();
-  constructor(private storage: Storage, private remote: Remote, private id: () => string, private random?: Random) { const note = newNote(id()); this.snapshot = { workspace: { tabs: [note], activeId: note.id }, loading: true, status: 'loading', user: null }; }
+  private guestPhotoLocks = new Set<string>();
+  constructor(private storage: Storage, private remote: Remote, private id: () => string, private random?: Random, private guestPhotos?: GuestPhotos) { const note = newNote(id()); this.snapshot = { workspace: { tabs: [note], activeId: note.id }, loading: true, status: 'loading', user: null }; }
   subscribe = (listener: () => void) => { this.listeners.add(listener); return () => { this.listeners.delete(listener); }; };
   getSnapshot = () => this.snapshot;
   private emit(patch: Partial<Snapshot>) { this.snapshot = { ...this.snapshot, ...patch }; this.listeners.forEach(listener => listener()); }
@@ -131,13 +133,30 @@ export class WorkspaceStore {
     });
     this.update({ ...workspace, tabs, activeId: starterId ? id : workspace.activeId });
   }
+  canEditGuestPhotos(id: string) {
+    return !this.snapshot.loading && !this.snapshot.user && !this.guestPhotoLocks.has(id) &&
+      this.snapshot.workspace.tabs.some(note => note.id === id && !note.sealed && !isTrashed(note));
+  }
+  async prepareGuestPhoto(id: string) {
+    if (!this.canEditGuestPhotos(id)) return false;
+    if (starterNoteId(this.snapshot.workspace) === id) this.add();
+    await this.cacheQueue;
+    if (this.snapshot.status === 'cache-error') throw new Error('Could not save the local note');
+    return this.canEditGuestPhotos(id);
+  }
   deletePermanently(id: string) {
     // A stale Trash button must never delete a note restored on another screen.
     if (!this.snapshot.workspace.tabs.some(note => note.id === id && isTrashed(note))) return;
     this.keys.get(id)?.fill(0); this.keys.delete(id);
     const workspace = this.snapshot.workspace;
     const tabs = workspace.tabs.filter(note => note.id !== id);
+    const guest = !this.snapshot.user, generation = this.generation;
     this.update(ensureLiveNote({ ...workspace, tabs, activeId: workspace.activeId }, this.id));
+    if (guest && this.guestPhotos) void this.cacheQueue.then(() => {
+      if (generation !== this.generation || this.snapshot.status !== 'local' || this.snapshot.workspace.tabs.some(note => note.id === id)) return;
+      // Never delete the photo if the Trash change failed to persist.
+      try { this.guestPhotos?.removeNote(id); } catch { /* The saved deletion still stands. */ }
+    });
   }
   visibleNote(id: string) {
     const note = this.snapshot.workspace.tabs.find(item => item.id === id); if (!note?.sealed) return note;
@@ -175,6 +194,15 @@ export class WorkspaceStore {
     this.keys.set(id, key.slice()); this.emit({});
   }
   async protect(id: string, password: string) {
+    if (this.snapshot.user) return this.protectAvailableNote(id, password);
+    if (this.guestPhotoLocks.has(id)) return;
+    this.guestPhotoLocks.add(id);
+    try {
+      if (this.guestPhotos?.has(id)) throw new Error('Remove the photos before password-protecting this note.');
+      await this.protectAvailableNote(id, password);
+    } finally { this.guestPhotoLocks.delete(id); }
+  }
+  private async protectAvailableNote(id: string, password: string) {
     const original = this.snapshot.workspace.tabs.find(item => item.id === id); if (!original || isTrashed(original) || original.sealed) return;
     const user = this.snapshot.user, epoch = this.keyEpoch, generation = this.generation;
     const result = await protectNote(original, password, this.random);
