@@ -38,7 +38,8 @@
         }
       ],
       "expo-apple-authentication",
-      "expo-web-browser"
+      "expo-web-browser",
+      ["expo-image-picker", { "cameraPermission": false, "microphonePermission": false, "photosPermission": "Allow Bestpad to add photos you select to your notes." }]
     ]
   }
 }

@@ -26,6 +26,12 @@ Run `npm run build` to check the asset bundle locally. Only browser assets are c
 
 For the custom domain, set the Supabase Auth Site URL to `https://bestpad.app/` and add it to the allowed redirect URLs.
 
+## Note images
+
+Signed-in people can attach up to four JPG/PNG images to a synced, unprotected note. Attachments are displayed after the text; slide to adjust width from 25% to 100%. Images are capped at 2 MiB and 16 megapixels each, with up to 40 per account. Each image is stored separately from the note text and is not included when exporting, sharing, or backing up text. Older app versions can still edit text without deleting the attached images. Trash does not remove images until a note is permanently deleted. Sign out to clear attachments from view. Local-only notes cannot attach images.
+
+The image feature requires the `20261206190000_note_images.sql` Supabase migration. Apply it before publishing the image UI. The migration stores bytes and metadata in a private table, makes signed-in callers go through owner-scoped RPCs, and prevents any workspace write from password-protecting a note with existing image attachments.
+
 ## Headings
 
 Use Body, H1, H2, or H3 above the editor to format the current paragraph or selected paragraphs. Headings use the chosen note font and scale relative to the Small, Medium, or Large base size. Formatting is stored alongside plain note text in the existing workspace JSON, so headings survive local saving, cloud saving, and tab switching. Older plain-text notes remain supported. Save as and Share export plain text.

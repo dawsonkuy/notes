@@ -1,0 +1,9 @@
+.note-images { flex: 0 0 auto; min-width: 0; max-height: 42vh; overflow: auto; padding: 6px 2px; border-top: 1px solid currentColor; }
+.note-images[hidden] { display:none; }
+.note-images summary { cursor: pointer; width: fit-content; font-size: .85rem; min-height: 24px; }
+.note-image-actions, .note-image-gallery figcaption { display:flex; gap:.75rem; flex-wrap:wrap; align-items:center; padding-block:6px; }
+.note-image-actions button, .note-image-gallery button { color:inherit; background:transparent; border:1px solid currentColor; border-radius:7px; padding:5px 9px; cursor:pointer; }
+.note-image-gallery figure { margin:8px 0; }
+.note-image-gallery img { display:block; max-width:100%; max-height:500px; object-fit:contain; object-position:left; border-radius:6px; }
+.note-image-gallery label { display:flex; gap:.5rem; align-items:center; }
+.note-images p { margin:3px 0; font-size:.8rem; }

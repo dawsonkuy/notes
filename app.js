@@ -321,6 +321,11 @@ function showTab() {
     else $('editor').focus({ preventScroll: true });
   }
   renderLockState();
+  window.BestpadNoteImages?.show(cloudUser, storedActive(), async () => {
+    const note = storedActive();
+    if (note && starterNoteId() === note.id) { note.order = Date.now(); renderTabs(); save(); }
+    await flushCloud();
+  });
   if (!isLocked()) restoreEditorPosition(); renderedNoteId = activeId; position();
   const selected = document.getElementById(`tab-${activeId}`)?.parentElement;
   if (selected) {
