@@ -1,4 +1,5 @@
 import { Directory, File, Paths } from 'expo-file-system';
+import { isOriginalPhotoType, originalPhotoExtension, type OriginalPhotoType } from './originalPhotoType';
 
 function safePart(value: string) {
   if (!/^[a-z0-9_-]{1,128}$/i.test(value)) throw new Error('Invalid local image identifier');
@@ -10,9 +11,8 @@ function directory(noteId: string) {
 function photoFile(noteId: string, photoId: string) {
   return new File(directory(noteId), safePart(photoId) + '.json');
 }
-type LocalMedia = 'image/jpeg' | 'image/png';
-function imageFile(noteId: string, photoId: string, type: LocalMedia) {
-  return new File(directory(noteId), safePart(photoId) + (type === 'image/png' ? '.png' : '.jpg'));
+function imageFile(noteId: string, photoId: string, type: OriginalPhotoType) {
+  return new File(directory(noteId), safePart(photoId) + originalPhotoExtension(type));
 }
 function listFiles(noteId: string) {
   const dir = directory(noteId);
@@ -28,13 +28,13 @@ export const guestPhotos = {
       const scale = scaleFile.exists ? Number(await scaleFile.text()) : 0;
       const value = Number.isInteger(scale) && scale >= 25 && scale <= 100 ? { ...row, scale } : row;
       if (!row.localFile) return value; // Older local photos are still stored as base64.
-      if (row.media_type !== 'image/jpeg' && row.media_type !== 'image/png') throw new Error('Unknown local photo format');
+      if (!isOriginalPhotoType(row.media_type)) throw new Error('Unknown local photo format');
       const original = imageFile(noteId, file.name.slice(0, -5), row.media_type);
       if (!original.exists) throw new Error('Local photo file is missing');
       return { ...value, uri: original.uri };
     }));
   },
-  save<T extends { id: string; media_type: LocalMedia }>(noteId: string, row: T, sourceUri: string) {
+  save<T extends { id: string; media_type: OriginalPhotoType }>(noteId: string, row: T, sourceUri: string) {
     const dir = directory(noteId);
     if (!dir.exists) dir.create({ intermediates: true, idempotent: true });
     const staged = new File(dir, safePart(row.id) + '.tmp');
@@ -60,7 +60,7 @@ export const guestPhotos = {
     const scale = new File(directory(noteId), safePart(photoId) + '.scale');
     if (scale.exists) scale.delete();
     if (file.exists) file.delete();
-    for (const type of ['image/jpeg', 'image/png'] as const) {
+    for (const type of ['image/jpeg', 'image/png', 'image/heic', 'image/heif'] as const) {
       const original = imageFile(noteId, photoId, type);
       if (original.exists) original.delete();
     }
