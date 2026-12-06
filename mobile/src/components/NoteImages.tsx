@@ -1,5 +1,5 @@
-import React, { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
-import { Alert, AppState, Image, Keyboard, PanResponder, Platform, Text, View } from 'react-native';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
+import { Alert, AppState, Image, Keyboard, Platform, Text, View } from 'react-native';
 import { File } from 'expo-file-system';
 import { randomUUID } from 'expo-crypto';
 import { guestPhotos } from '../guestPhotos';
@@ -99,17 +99,20 @@ function ResizeHandle({ corner, disabled, scale, start, move, end, cancel, adjus
   end: (corner: PhotoCorner, dx: number, dy: number) => void; cancel: () => void;
   adjust: (delta: number) => void;
 }) {
-  const callbacks = useRef({ disabled, start, move, end, cancel });
-  useLayoutEffect(() => { callbacks.current = { disabled, start, move, end, cancel }; }, [disabled, start, move, end, cancel]);
-  const responder = useMemo(() => PanResponder.create({
-    onStartShouldSetPanResponder: () => !callbacks.current.disabled,
-    onPanResponderGrant: () => callbacks.current.start(),
-    onPanResponderMove: (_, gesture) => callbacks.current.move(corner, gesture.dx, gesture.dy),
-    onPanResponderRelease: (_, gesture) => callbacks.current.end(corner, gesture.dx, gesture.dy),
-    onPanResponderTerminate: () => callbacks.current.cancel(),
-    onPanResponderTerminationRequest: () => false,
-  }), [corner]);
-  return <View {...responder.panHandlers} accessible accessibilityRole="adjustable"
+  const origin = useRef<{x: number; y: number} | null>(null);
+  return <View onStartShouldSetResponder={() => !disabled}
+    onResponderGrant={event => { origin.current = { x: event.nativeEvent.pageX, y: event.nativeEvent.pageY }; start(); }}
+    onResponderMove={event => {
+      const point = origin.current;
+      if (point) move(corner, event.nativeEvent.pageX - point.x, event.nativeEvent.pageY - point.y);
+    }}
+    onResponderRelease={event => {
+      const point = origin.current;
+      origin.current = null;
+      if (point) end(corner, event.nativeEvent.pageX - point.x, event.nativeEvent.pageY - point.y);
+    }}
+    onResponderTerminate={() => { origin.current = null; cancel(); }}
+    onResponderTerminationRequest={() => false} accessible accessibilityRole="adjustable"
     accessibilityLabel={`Resize photo, ${corner.name}`} accessibilityState={{ disabled }}
     accessibilityValue={{ min: 25, max: 100, now: scale }}
     accessibilityActions={[{ name: 'increment', label: 'Make larger' }, { name: 'decrement', label: 'Make smaller' }]}
