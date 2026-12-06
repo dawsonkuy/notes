@@ -129,6 +129,13 @@ dialog::backdrop { background: #10172270; backdrop-filter: blur(5px); }
 #auth-form input { width: 100%; font-size: 16px; padding: 12px; background: var(--control); border: 1px solid var(--soft-border); border-radius: 9px; }
 #auth-form button, #sign-out, #signed-in-forgot-password { min-height: 44px; padding: 10px; border-radius: 9px; border: 1px solid var(--soft-border); background: var(--control); }
 #signed-in-forgot-password { color: var(--text); font-size: 12px; cursor: pointer; }
+.social-sign-in { display: grid; gap: 8px; }
+.social-sign-in[hidden], .social-sign-in .social-provider[hidden] { display: none; }
+.social-divider { display: flex; align-items: center; gap: 12px; margin: 2px 0 4px; color: var(--muted); font-size: 12px; }
+.social-divider::before, .social-divider::after { content: ""; flex: 1; height: 1px; background: var(--soft-border); }
+#auth-form .social-provider { display: flex; align-items: center; justify-content: center; gap: 8px; font-weight: 600; }
+#auth-form .social-google { background: #fff; border-color: #747775; color: #1f1f1f; }
+#auth-form .social-apple { background: #000; border-color: #747775; color: #fff; }
 #auth-form #sign-in { background: var(--accent); color: var(--accent-ink); border-color: transparent; font-weight: 600; }
 #account-email { overflow-wrap: anywhere; }
 #auth-status { font-size: 12px; line-height: 1.6; color: var(--muted); margin: 18px 0 0; }
