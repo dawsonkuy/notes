@@ -3,6 +3,15 @@
   const SUPABASE_PUBLISHABLE_KEY = 'sb_publishable_ljaQZSpqqx6yFp_GdoaKuQ_gL_bujL6';
   const form = document.getElementById('auth-form');
   const status = document.getElementById('auth-status');
+  const socialSignIn = document.getElementById('social-sign-in');
+  const socialButtons = [...socialSignIn.querySelectorAll('button[data-provider]')];
+  const providerNames = { apple: 'Apple', google: 'Google' };
+  const authReturnUrl = 'https://bestpad.app/';
+  const callbackUrl = new URL(window.location.href);
+  const callbackHash = new URLSearchParams(callbackUrl.hash.slice(1));
+  const callbackError = callbackUrl.searchParams.get('error') || callbackHash.get('error');
+  const callbackErrorCode = callbackUrl.searchParams.get('error_code') || callbackHash.get('error_code');
+  let callbackNotice;
   const sessionPanel = document.getElementById('account-session');
   const password = document.getElementById('auth-password');
   const recoveryForm = document.getElementById('password-recovery-form');
@@ -43,7 +52,7 @@
       password.value = '';
       message('Signed in. Notes autosave to your account.');
     } else {
-      message('Sign in or create an account. Notes are saved in this browser.');
+      message(callbackNotice || 'Sign in or create an account. Notes are saved in this browser.');
     }
   };
   const showRecovery = () => {
@@ -67,7 +76,23 @@
     });
     client.auth.getSession().then(({ data, error }) => {
       if (recoveryMode) return;
-      if (error) { renderSession(null); message(error.message); }
+      if (callbackError && !data?.session && !callbackUrl.searchParams.has('password_reset')) {
+        callbackNotice = callbackError === 'access_denied' && (!callbackErrorCode || callbackErrorCode === 'access_denied')
+          ? 'Sign-in was canceled. You can try again or use your email.'
+          : 'The sign-in link did not work. Try signing in again.';
+        const hadHashError = callbackHash.has('error');
+        for (const key of ['error', 'error_code', 'error_description']) {
+          callbackUrl.searchParams.delete(key);
+          callbackHash.delete(key);
+        }
+        if (hadHashError) {
+          callbackUrl.hash = callbackHash.toString();
+        }
+        window.history.replaceState(window.history.state, '', callbackUrl);
+        renderSession(null);
+        if (!dialog.open) dialog.showModal();
+      }
+      else if (error) { renderSession(null); message(error.message); }
       else {
         renderSession(data.session);
         if (new URLSearchParams(window.location.search).has('password_reset') && !data.session) {
@@ -80,8 +105,45 @@
     message(error.message);
     return;
   }
+  // Don't advertise providers until they're enabled in the BestPad Auth project.
+  void fetch(SUPABASE_URL + '/auth/v1/settings', { headers: { apikey: SUPABASE_PUBLISHABLE_KEY } })
+    .then(async response => {
+      if (!response.ok) return;
+      const { external } = await response.json();
+      for (const button of socialButtons) button.hidden = external?.[button.dataset.provider] !== true;
+      socialSignIn.hidden = socialButtons.every(button => button.hidden);
+    }).catch(() => { /* Email sign-in remains available if settings can't be loaded. */ });
+
+  for (const button of socialButtons) {
+    button.addEventListener('click', async () => {
+      if (button.hidden || form.hidden || recoveryMode) return;
+      const { provider } = button.dataset;
+      if (!Object.hasOwn(providerNames, provider)) return;
+      const name = providerNames[provider];
+      callbackNotice = undefined;
+      busy(true);
+      message('Opening ' + name + ' sign-in…');
+      try {
+        const { data, error } = await client.auth.signInWithOAuth({
+          provider,
+          options: { redirectTo: authReturnUrl },
+        });
+        if (error || !data.url) throw new Error('Provider sign-in unavailable.');
+      } catch {
+        message('Could not open ' + name + ' sign-in. Try again or use your email.');
+        busy(false);
+      }
+    });
+  }
+  window.addEventListener('pageshow', event => {
+    if (!event.persisted) return;
+    busy(false);
+    void client.auth.getSession().then(({ data }) => renderSession(data?.session)).catch(() => {});
+  });
+
   form.addEventListener('submit', async event => {
     event.preventDefault();
+    callbackNotice = undefined;
     const signingUp = event.submitter?.id === 'sign-up';
     if (signingUp && password.value.length < 8) {
       message('Choose a password with at least 8 characters.');
