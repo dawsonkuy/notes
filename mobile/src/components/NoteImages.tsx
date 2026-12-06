@@ -12,7 +12,7 @@ import { Pressable } from './HapticPressable';
 import type { PhotoAnchor } from '../notePhotoAnchor';
 import { fitNoteImage, photoCornerScale } from '../noteImagePresentation';
 
-type Row = { id: string; filename: string; media_type: 'image/jpeg' | 'image/png'; scale: number; data: string; anchor_paragraph?: number | null; anchor_context?: string | null };
+type Row = { id: string; filename: string; media_type: 'image/jpeg' | 'image/png'; scale: number; data: string; uri?: string; anchor_paragraph?: number | null; anchor_context?: string | null };
 const STORAGE_BYTES = 2 * 1024 * 1024;
 const MAX_BASE64 = 4 * Math.ceil(STORAGE_BYTES / 3);
 const MAX_INPUT_BYTES = 50 * 1024 * 1024;
@@ -20,6 +20,30 @@ const MAX_INPUT_PIXELS = 60000000;
 
 function mediaType(data: string): Row['media_type'] | null {
   return data.startsWith('/9j/') ? 'image/jpeg' : data.startsWith('iVBORw0KGgo') ? 'image/png' : null;
+}
+function assetKind(asset: Picker.ImagePickerAsset) {
+  const name = asset.fileName || asset.uri;
+  return asset.mimeType === 'image/png' || /\.png$/i.test(name) ? 'image/png'
+    : asset.mimeType === 'image/jpeg' || /\.jpe?g$/i.test(name) ? 'image/jpeg' : null;
+}
+async function prepareLocalPhoto(asset: Picker.ImagePickerAsset): Promise<{ uri: string; type: Row['media_type'] }> {
+  const file = new File(asset.uri);
+  const longest = Math.max(asset.width, asset.height);
+  if (!longest || !file.size || file.size > MAX_INPUT_BYTES || asset.width * asset.height > MAX_INPUT_PIXELS ||
+      /gif|svg/i.test(asset.mimeType || '') || /\.(?:gif|svg)$/i.test(asset.fileName || '')) throw new Error('Unsupported local photo');
+  const kind = assetKind(asset);
+  // Keep ordinary Photos-library JPEGs and screenshots byte-for-byte on the device.
+  if (kind && file.size <= 12 * 1024 * 1024 && asset.width * asset.height <= 24000000) return { uri: asset.uri, type: kind };
+  const type = kind === 'image/png' || /png|webp|avif/i.test(asset.mimeType || '') ? 'image/png' : 'image/jpeg';
+  const context = ImageManipulator.manipulate(asset.uri);
+  try {
+    if (longest > 3200) context.resize(asset.width >= asset.height ? { width: 3200, height: null } : { width: null, height: 3200 });
+    const rendered = await context.renderAsync();
+    try {
+      const saved = await rendered.saveAsync({ format: type === 'image/png' ? SaveFormat.PNG : SaveFormat.JPEG, compress: 0.98 });
+      return { uri: saved.uri, type };
+    } finally { rendered.release(); }
+  } finally { context.release(); }
 }
 async function preparePhoto(asset: Picker.ImagePickerAsset) {
   const file = asset.file || new File(asset.uri);
@@ -44,12 +68,12 @@ async function preparePhoto(asset: Picker.ImagePickerAsset) {
   const format = alpha ? SaveFormat.PNG : SaveFormat.JPEG;
   const context = ImageManipulator.manipulate(asset.uri);
   try {
-    for (const edge of [1680, 1200, 840, 640]) {
+    for (const [edge, compress] of [[2560, .96], [2048, .94], [1680, .91], [1260, .89], [960, .87], [640, .84]]) {
       context.reset();
       if (longest > edge) context.resize(asset.width >= asset.height ? {width:edge,height:null} : {width:null,height:edge});
       const rendered = await context.renderAsync();
       try {
-        const saved = await rendered.saveAsync({format,compress:.84,base64:true});
+        const saved = await rendered.saveAsync({format,compress,base64:true});
         const data = saved.base64 || '';
         const type = mediaType(data);
         if (data && type && data.length <= MAX_BASE64) return {data,type};
@@ -58,12 +82,13 @@ async function preparePhoto(asset: Picker.ImagePickerAsset) {
   } finally { context.release(); }
   throw new Error('Could not prepare image');
 }
-function valid(value: unknown): value is Row {
+function valid(value: unknown, local: boolean): value is Row {
   const row = value as Row;
   return Boolean(row) && typeof row.id === 'string' && typeof row.filename === 'string' &&
     ['image/jpeg', 'image/png'].includes(row.media_type) && Number.isInteger(row.scale) &&
     row.scale >= 25 && row.scale <= 100 && typeof row.data === 'string' &&
-    row.data.length <= 2796204 && /^[A-Za-z0-9+/]+={0,2}$/.test(row.data);
+    ((local && typeof row.uri === 'string' && row.uri.startsWith('file://')) ||
+     (row.data.length <= MAX_BASE64 && /^[A-Za-z0-9+/]+={0,2}$/.test(row.data)));
 }
 async function rpc<T>(name: string, args: Record<string, unknown>) {
   const controller = new AbortController(), timeout = setTimeout(() => controller.abort(), 15000);
@@ -93,14 +118,16 @@ const PHOTO_CORNERS = [
 type PhotoCorner = typeof PHOTO_CORNERS[number];
 const HANDLE_TARGET = 36;
 const PHOTO_INSET = HANDLE_TARGET / 2;
-function ResizeHandle({ corner, disabled, scale, start, move, end, cancel, adjust }: {
+function ResizeHandle({ corner, disabled, scale, start, move, end, cancel, adjust, lockScroll }: {
   corner: PhotoCorner; disabled: boolean; scale: number; start: () => void;
   move: (corner: PhotoCorner, dx: number, dy: number) => void;
   end: (corner: PhotoCorner, dx: number, dy: number) => void; cancel: () => void;
-  adjust: (delta: number) => void;
+  adjust: (delta: number) => void; lockScroll: (locked: boolean) => void;
 }) {
   const origin = useRef<{x: number; y: number} | null>(null);
-  return <View onStartShouldSetResponder={() => !disabled}
+  return <View onTouchStart={() => { if (!disabled) lockScroll(true); }}
+    onTouchEnd={() => lockScroll(false)} onTouchCancel={() => { lockScroll(false); cancel(); }}
+    onStartShouldSetResponder={() => !disabled}
     onResponderGrant={event => { origin.current = { x: event.nativeEvent.pageX, y: event.nativeEvent.pageY }; start(); }}
     onResponderMove={event => {
       const point = origin.current;
@@ -109,9 +136,10 @@ function ResizeHandle({ corner, disabled, scale, start, move, end, cancel, adjus
     onResponderRelease={event => {
       const point = origin.current;
       origin.current = null;
+      lockScroll(false);
       if (point) end(corner, event.nativeEvent.pageX - point.x, event.nativeEvent.pageY - point.y);
     }}
-    onResponderTerminate={() => { origin.current = null; cancel(); }}
+    onResponderTerminate={() => { origin.current = null; lockScroll(false); cancel(); }}
     onResponderTerminationRequest={() => false} accessible accessibilityRole="adjustable"
     accessibilityLabel={`Resize photo, ${corner.name}`} accessibilityState={{ disabled }}
     accessibilityValue={{ min: 25, max: 100, now: scale }}
@@ -127,13 +155,13 @@ function ResizeHandle({ corner, disabled, scale, start, move, end, cancel, adjus
     <View pointerEvents="none" style={{ width: 11, height: 11, backgroundColor: '#1478f4', borderColor: '#fff', borderWidth: 1, borderRadius: 1 }} />
   </View>;
 }
-function Figure({ row, onScale, onRemove, busy }: { row: Row; onScale: (scale: number) => Promise<boolean>; onRemove: () => void; busy: boolean }) {
+function Figure({ row, onScale, onRemove, busy, lockScroll }: { row: Row; onScale: (scale: number) => Promise<boolean>; onRemove: () => void; busy: boolean; lockScroll: (locked: boolean) => void }) {
   const [ratio, setRatio] = useState(1);
   const [availableWidth, setAvailableWidth] = useState(0);
   const [draftScale, setDraftScale] = useState<number | null>(null);
   const drag = useRef<{ scale: number; width: number; height: number } | null>(null);
   const saving = useRef(false);
-  const source = useMemo(() => ({ uri: `data:${row.media_type};base64,${row.data}` }), [row.data, row.media_type]);
+  const source = useMemo(() => ({ uri: row.uri || `data:${row.media_type};base64,${row.data}` }), [row.uri, row.data, row.media_type]);
   const scale = draftScale ?? row.scale;
   const photoWidth = Math.max(1, availableWidth - PHOTO_INSET * 2);
   const full = fitNoteImage(photoWidth, ratio, 100);
@@ -160,16 +188,16 @@ function Figure({ row, onScale, onRemove, busy }: { row: Row; onScale: (scale: n
   return <View onLayout={event => setAvailableWidth(event.nativeEvent.layout.width)} style={{ marginTop: 6 }}>
     <View style={{ width: display.width + PHOTO_INSET * 2, height: display.height + PHOTO_INSET * 2,
       alignSelf: 'center', padding: PHOTO_INSET }}>
-      <Image accessible accessibilityLabel={row.filename} source={source} resizeMode="contain"
+      <Image accessible accessibilityLabel={row.filename} source={source} resizeMode="contain" resizeMethod="scale"
         onLoad={event => measure(event.nativeEvent.source.width, event.nativeEvent.source.height)} style={display} />
       {PHOTO_CORNERS.map(corner => <ResizeHandle key={corner.name} corner={corner} scale={scale} disabled={busy}
-        start={start} move={move} end={end} cancel={() => { drag.current = null; setDraftScale(null); }}
+        lockScroll={lockScroll} start={start} move={move} end={end} cancel={() => { drag.current = null; setDraftScale(null); }}
         adjust={delta => finish(Math.max(25, Math.min(100, row.scale + delta)))} />)}
     </View>
     <View style={{ alignItems: 'flex-end' }}><Action label="Remove" onPress={onRemove} disabled={busy} /></View>
   </View>;
 }
-export function useNoteImages(noteId: string, allowed: boolean) {
+export function useNoteImages(noteId: string, allowed: boolean, lockScroll: (locked: boolean) => void) {
   const { snapshot, store } = useBestpad();
   const user = snapshot.user;
   const local = allowed && !user && Platform.OS !== 'web';
@@ -196,7 +224,7 @@ export function useNoteImages(noteId: string, allowed: boolean) {
       try {
         const next = local ? await guestPhotos.list(noteId) : await list();
         if (v !== version.current || !current()) return;
-        if (!Array.isArray(next) || !next.every(valid)) throw new Error('Unexpected image response');
+        if (!Array.isArray(next) || !next.every(row => valid(row, local))) throw new Error('Unexpected image response');
         setRows(next); setLocalReady(true); setNotice('');
       } catch (error) {
         if (v === version.current && current() && local) { setNotice('Could not read photos saved on this device.'); return; }
@@ -234,28 +262,29 @@ export function useNoteImages(noteId: string, allowed: boolean) {
     picking.current = true;
     Keyboard.dismiss();
     try {
-      const picked = await Picker.launchImageLibraryAsync({mediaTypes:['images'], allowsEditing: false, quality:.8,
+      const picked = await Picker.launchImageLibraryAsync({mediaTypes:['images'], allowsEditing: false, quality:1,
         preferredAssetRepresentationMode:Picker.UIImagePickerPreferredAssetRepresentationMode.Compatible});
       if (picked.canceled || !current()) return;
       const image = picked.assets[0];
       if (!image) return;
       setPending(true); setNotice('Preparing image…');
-      const { data, type } = await preparePhoto(image);
-      if (!current()) return;
       const filename = image.fileName || 'Photo';
       if (local) {
+        const { uri, type } = await prepareLocalPhoto(image);
         try {
-          if (!await store.prepareGuestPhoto(noteId) || !current()) return;
+          if (!current() || !await store.prepareGuestPhoto(noteId) || !current()) return;
         } catch { if (current()) setNotice('Could not save this note on the device.'); return; }
-        const row: Row = { id: randomUUID(), filename, media_type: type, scale: 75, data,
+        const row: Row = { id: randomUUID(), filename, media_type: type, scale: 75, data: '',
           anchor_paragraph: anchor.paragraph, anchor_context: anchor.context };
         await changeLocal(() => {
-          guestPhotos.save(noteId, row);
+          const localUri = guestPhotos.save(noteId, row, uri);
           inserted(row.id);
-          setRows(current => [...current, row]);
+          setRows(current => [...current, { ...row, uri: localUri }]);
         });
         return;
       }
+      const { data, type } = await preparePhoto(image);
+      if (!current()) return;
       const workspace = store.getSnapshot().workspace;
       const note = workspace.tabs.find(item => item.id === noteId);
       if (note && starterNoteId(workspace) === noteId) store.updateNote({...note, order: Date.now()});
@@ -273,7 +302,7 @@ export function useNoteImages(noteId: string, allowed: boolean) {
     finally { picking.current = false; if (current()) setPending(false); }
   }
   function render(row: Row) {
-    return <Figure key={row.id} row={row} busy={pending}
+    return <Figure key={row.id} row={row} busy={pending} lockScroll={lockScroll}
       onScale={scale => local ? changeLocal(() => {
         const updated = {...row, scale};
         guestPhotos.setScale(noteId, row.id, scale);
