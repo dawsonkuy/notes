@@ -8,15 +8,16 @@ import { useBestpad } from '../context';
 import { supabase } from '../supabase';
 import { starterNoteId } from '../model';
 import { Pressable } from './HapticPressable';
+import type { PhotoAnchor } from '../notePhotoAnchor';
 import { fitNoteImage } from '../noteImagePresentation';
 
-type Row = { id: string; filename: string; media_type: 'image/jpeg' | 'image/png'; scale: number; data: string };
+type Row = { id: string; filename: string; media_type: 'image/jpeg' | 'image/png'; scale: number; data: string; anchor_paragraph?: number | null; anchor_context?: string | null };
 const STORAGE_BYTES = 2 * 1024 * 1024;
 const MAX_BASE64 = 4 * Math.ceil(STORAGE_BYTES / 3);
 const MAX_INPUT_BYTES = 50 * 1024 * 1024;
 const MAX_INPUT_PIXELS = 60000000;
 
-function mediaType(data: string) {
+function mediaType(data: string): Row['media_type'] | null {
   return data.startsWith('/9j/') ? 'image/jpeg' : data.startsWith('iVBORw0KGgo') ? 'image/png' : null;
 }
 async function preparePhoto(asset: Picker.ImagePickerAsset) {
@@ -106,21 +107,29 @@ function Figure({ row, onScale, onRemove, busy }: { row: Row; onScale: (scale: n
     </View>
   </View>;
 }
-export function NoteImages({ noteId }: { noteId: string }) {
-  const { snapshot, store, colors } = useBestpad();
-  const user = snapshot.user;
+export function useNoteImages(noteId: string, allowed: boolean) {
+  const { snapshot, store } = useBestpad();
+  const user = allowed ? snapshot.user : null;
   const [rows, setRows] = useState<Row[]>([]);
   const [notice, setNotice] = useState('');
   const [pending, setPending] = useState(false);
   const active = useRef(false); const busy = useRef(false); const version = useRef(0);
+  const picking = useRef(false);
   const current = () => active.current && store.getSnapshot().user === user;
+  const list = async () => {
+    try { return await rpc<Row[]>('list_inline_note_images', {p_note_id:noteId}); }
+    catch (error) {
+      if ((error as {code?: string})?.code !== 'PGRST202') throw error;
+      return rpc<Row[]>('list_note_images', {p_note_id:noteId});
+    }
+  };
   useEffect(() => {
     active.current = true;
     const load = async () => {
       const v = ++version.current;
       if (!user || busy.current) return;
       try {
-        const next = await rpc<Row[]>('list_note_images', {p_note_id:noteId});
+        const next = await list();
         if (v !== version.current || !current()) return;
         if (!Array.isArray(next) || !next.every(valid)) throw new Error('Unexpected image response');
         setRows(next); setNotice('');
@@ -135,20 +144,21 @@ export function NoteImages({ noteId }: { noteId: string }) {
     // Editor keys this component by account and note; both are also dependencies here.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [noteId, user]);
-  async function mutate(name: string, args: Record<string, unknown>, after?: () => void) {
+  async function mutate(name: string, args: Record<string, unknown>, after?: (result: unknown) => void) {
     if (!user || busy.current || !current()) return false;
     busy.current = true; version.current++; setPending(true); setNotice('Saving image…');
     try {
-      await rpc(name, {p_note_id:noteId,...args});
+      const result = await rpc<unknown>(name, {p_note_id:noteId,...args});
       if (!current()) return false;
-      after?.(); setNotice(''); return true;
+      after?.(result); setNotice(''); return true;
     } catch (error) {
       if (current()) setNotice(friendly(error));
       return false;
     } finally { busy.current = false; if (current()) setPending(false); }
   }
-  async function add() {
-    if (!user || busy.current) return;
+  async function add(anchor: PhotoAnchor, inserted: (id: string) => void) {
+    if (!user || busy.current || picking.current || rows.length >= 4) return;
+    picking.current = true;
     Keyboard.dismiss();
     try {
       const picked = await Picker.launchImageLibraryAsync({mediaTypes:['images'], quality:.8,
@@ -163,28 +173,26 @@ export function NoteImages({ noteId }: { noteId: string }) {
       const note = workspace.tabs.find(item => item.id === noteId);
       if (note && starterNoteId(workspace) === noteId) store.updateNote({...note, order: Date.now()});
       await store.flush();
-      const saved = await mutate('add_note_image', {p_filename:image.fileName || 'Photo',p_media_type:type,p_data:data});
-      if (saved && current()) {
-        const v = ++version.current;
-        const next = await rpc<Row[]>('list_note_images', {p_note_id:noteId});
-        if (v === version.current && current() && Array.isArray(next) && next.every(valid)) setRows(next);
-      }
+      const filename = image.fileName || 'Photo';
+      await mutate('add_inline_note_image', {
+        p_filename:filename,p_media_type:type,p_data:data,
+        p_anchor_paragraph:anchor.paragraph,p_anchor_context:anchor.context,
+      }, id => {
+        if (typeof id !== 'string') return;
+        inserted(id);
+        setRows(current => [...current, { id, filename, media_type:type, scale:75, data,
+          anchor_paragraph:anchor.paragraph, anchor_context:anchor.context }]);
+      });
     } catch { if (current()) setNotice('Could not prepare that image. Try a JPG or PNG copy.'); }
-    finally { if (current()) setPending(false); }
+    finally { picking.current = false; if (current()) setPending(false); }
   }
-  if (!user) return null;
-  return <View style={{ borderTopWidth: 1, borderColor: colors.border, marginTop: 20, paddingTop: 8 }}>
-    <View style={{ flexDirection:'row', justifyContent:'space-between', alignItems:'center' }}>
-      <Text accessibilityRole="header" style={{ color:colors.font, fontWeight:'600' }}>Note images</Text>
-      <Action label="Add image" onPress={() => { void add(); }} disabled={pending || rows.length >= 4} />
-    </View>
-    <Text style={{ color:colors.muted, fontSize:12 }}>Use the slider to fit photos on the page. At 100%, they fit the note width and are no taller than 420 points.</Text>
-    {notice ? <Text accessibilityRole="alert" style={{color:colors.font, marginTop:5}}>{notice}</Text> : null}
-    {rows.map(row => <Figure key={row.id} row={row} busy={pending}
+  function render(row: Row) {
+    return <Figure key={row.id} row={row} busy={pending}
       onScale={scale => mutate('set_note_image_scale', {p_image_id:row.id,p_scale:scale}, () => setRows(current => current.map(item => item.id === row.id ? {...item,scale} : item)))}
       onRemove={() => Alert.alert('Remove image?', 'This removes the image from the note on all devices.', [
         {text:'Cancel',style:'cancel'},
         {text:'Remove',style:'destructive',onPress:() => { void mutate('remove_note_image',{p_image_id:row.id},() => setRows(current => current.filter(item => item.id !== row.id))); }},
-      ])} />)}
-  </View>;
+      ])} />;
+  }
+  return { rows: user ? rows : [], canAdd: Boolean(user), disabled: pending || rows.length >= 4, add, notice, render };
 }
