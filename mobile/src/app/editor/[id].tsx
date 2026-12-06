@@ -73,7 +73,12 @@ function NoteEditor({ note, focusOnOpen = false }: { note: Note; focusOnOpen?: b
   const expectedCaret = useRef<Cursor | null>(null);
   const [toolbarTypingStyle, setToolbarTypingStyle] = useState<{ id: string; flags: InlineStyle } | null>(null);
   const newPhoto = useRef<string | null>(null);
-  const photos = useNoteImages(note.id, !note.sealed);
+  const [photoResizeActive, setPhotoResizeActive] = useState(false);
+  function lockPhotoScroll(locked: boolean) {
+    scroll.current?.setNativeProps({ scrollEnabled: !locked });
+    setPhotoResizeActive(locked);
+  }
+  const photos = useNoteImages(note.id, !note.sealed, lockPhotoScroll);
   const [photoBlocks, setPhotoBlocks] = useState<Record<string, string>>({});
   const photoParagraphs = blocks.filter(block => !block.divider);
   const paragraphs = photoParagraphs.map(block => block.text);
@@ -363,7 +368,7 @@ function NoteEditor({ note, focusOnOpen = false }: { note: Note; focusOnOpen?: b
   const close = () => { void store.flush(); if (router.canGoBack()) router.back(); else router.replace('/'); };
   return <SafeAreaView edges={['top', 'left', 'right', 'bottom']} style={[ui.container, { backgroundColor: colors.primary }]}><KeyboardAvoidingView style={ui.container} behavior={Platform.OS === 'ios' ? 'padding' : undefined}>
     <View style={[ui.row, { justifyContent: 'space-between', paddingHorizontal: 16, paddingVertical: 6 }]}><Pressable accessibilityRole="button" accessibilityLabel="Notes" onPress={close} style={[ui.row, { minHeight: 44 }]}><Icon name="chevron-back" /><Text style={{ color: colors.font, fontSize: 15 }}>Notes</Text></Pressable><View style={ui.row}>{snapshot.workspace.tabs.some(item => item.id === note.id && Boolean(item.sealed)) && <IconButton name="lock-closed-outline" label="Protected note options" onPress={securityOptions} />}<IconButton name="share-outline" label="Share note" onPress={shareNoteContents} /></View></View>
-    <ScrollView ref={scroll} onLayout={event => { viewport.current.height = event.nativeEvent.layout.height; keepCaretVisible(); }} onScroll={event => { viewport.current.offset = event.nativeEvent.contentOffset.y; }} scrollEventThrottle={16} keyboardShouldPersistTaps="handled" keyboardDismissMode={Platform.OS === 'ios' ? 'interactive' : 'on-drag'} contentContainerStyle={{ padding: 24, paddingTop: 20, paddingBottom: 24, flexGrow: 1 }}>
+    <ScrollView ref={scroll} scrollEnabled={!photoResizeActive} onLayout={event => { viewport.current.height = event.nativeEvent.layout.height; keepCaretVisible(); }} onScroll={event => { viewport.current.offset = event.nativeEvent.contentOffset.y; }} scrollEventThrottle={16} keyboardShouldPersistTaps="handled" keyboardDismissMode={Platform.OS === 'ios' ? 'interactive' : 'on-drag'} contentContainerStyle={{ padding: 24, paddingTop: 20, paddingBottom: 24, flexGrow: 1 }}>
       {blocks.map((block, index) => block.divider ? <View key={block.id} style={[ui.row, { marginVertical: 10 }]}><View style={{ height: 1, flex: 1, backgroundColor: colors.border }} /><IconButton name="close" label="Remove divider" onPress={() => { const next = blocks.filter(item => item.id !== block.id); emit(next.length ? next : [{ id: randomUUID(), text: '' }]); }} /></View> : <React.Fragment key={block.id}><View onLayout={event => { layouts.current[block.id] = event.nativeEvent.layout; keepCaretVisible(); }} style={{ flexDirection: 'row', alignItems: 'flex-start' }}>{(block.list === 'checked' || block.list === 'unchecked') ? <Pressable accessibilityRole="checkbox" accessibilityState={{ checked: block.list === 'checked' }} accessibilityLabel={block.text || 'Task'} onPress={() => emit(blocks.map(item => item.id === block.id ? { ...item, list: item.list === 'checked' ? 'unchecked' : 'checked' } : item))} style={{ minWidth: 38, minHeight: 40, paddingTop: 4 }}><Icon name={block.list === 'checked' ? 'checkbox-outline' : 'square-outline'} /></Pressable> : (block.list === 'bullet' || block.list === 'ordered') ? <View accessible={false} style={{ width: 38, paddingTop: 2, alignItems: 'flex-start' }}><Text style={{ color: colors.font, fontSize: appearance.size, lineHeight: appearance.size * 1.55 }}>{block.list === 'bullet' ? '•' : `${orderedNumber(blocks, index)}.`}</Text></View> : null}
       <TextInput
         ref={input => { inputs.current[block.id] = input; }}
