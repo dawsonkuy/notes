@@ -14,6 +14,9 @@ function photoFile(noteId: string, photoId: string) {
 function imageFile(noteId: string, photoId: string, type: OriginalPhotoType) {
   return new File(directory(noteId), safePart(photoId) + originalPhotoExtension(type));
 }
+function previewFile(noteId: string, photoId: string, type: OriginalPhotoType) {
+  return new File(directory(noteId), safePart(photoId) + (type === 'image/png' ? '.preview-v1.png' : '.preview-v1.jpg'));
+}
 function listFiles(noteId: string) {
   const dir = directory(noteId);
   return dir.exists ? dir.list().filter((item): item is File => item instanceof File && /^[a-z0-9_-]+\.json$/i.test(item.name)) : [];
@@ -31,7 +34,8 @@ export const guestPhotos = {
       if (!isOriginalPhotoType(row.media_type)) throw new Error('Unknown local photo format');
       const original = imageFile(noteId, file.name.slice(0, -5), row.media_type);
       if (!original.exists) throw new Error('Local photo file is missing');
-      return { ...value, uri: original.uri };
+      const preview = previewFile(noteId, file.name.slice(0, -5), row.media_type);
+      return { ...value, uri: original.uri, previewUri: preview.exists ? preview.uri : undefined };
     }));
   },
   save<T extends { id: string; media_type: OriginalPhotoType }>(noteId: string, row: T, sourceUri: string) {
@@ -50,6 +54,14 @@ export const guestPhotos = {
       throw error;
     }
   },
+  savePreview(noteId: string, photoId: string, type: OriginalPhotoType, sourceUri: string) {
+    if (!photoFile(noteId, photoId).exists) return undefined;
+    const original = imageFile(noteId, photoId, type);
+    if (!original.exists) return undefined;
+    const preview = previewFile(noteId, photoId, type);
+    if (!preview.exists) new File(sourceUri).move(preview);
+    return preview.uri;
+  },
   setScale(noteId: string, photoId: string, scale: number) {
     if (!Number.isInteger(scale) || scale < 25 || scale > 100 || !photoFile(noteId, photoId).exists)
       throw new Error('Invalid local photo scale');
@@ -60,6 +72,10 @@ export const guestPhotos = {
     const scale = new File(directory(noteId), safePart(photoId) + '.scale');
     if (scale.exists) scale.delete();
     if (file.exists) file.delete();
+    for (const type of ['image/png', 'image/jpeg'] as const) {
+      const preview = previewFile(noteId, photoId, type);
+      if (preview.exists) preview.delete();
+    }
     for (const type of ['image/jpeg', 'image/png', 'image/heic', 'image/heif'] as const) {
       const original = imageFile(noteId, photoId, type);
       if (original.exists) original.delete();

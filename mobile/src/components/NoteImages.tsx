@@ -1,6 +1,7 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
-import { Alert, AppState, Image, Keyboard, Platform, Text, View } from 'react-native';
+import { Alert, AppState, Image, Keyboard, Modal, Platform, ScrollView, Text, View, useWindowDimensions } from 'react-native';
 import { File } from 'expo-file-system';
+import { SafeAreaView } from 'react-native-safe-area-context';
 import { randomUUID } from 'expo-crypto';
 import { guestPhotos } from '../guestPhotos';
 import { isOriginalPhotoType, originalPhotoType, type OriginalPhotoType } from '../originalPhotoType';
@@ -11,9 +12,9 @@ import { supabase } from '../supabase';
 import { starterNoteId } from '../model';
 import { Pressable } from './HapticPressable';
 import type { PhotoAnchor } from '../notePhotoAnchor';
-import { fitNoteImage, photoCornerScale } from '../noteImagePresentation';
+import { fitNoteImage, imageRatio, notePreviewResize, photoCornerScale } from '../noteImagePresentation';
 
-type Row = { id: string; filename: string; media_type: OriginalPhotoType; scale: number; data: string; uri?: string; anchor_paragraph?: number | null; anchor_context?: string | null };
+type Row = { id: string; filename: string; media_type: OriginalPhotoType; scale: number; data: string; uri?: string; previewUri?: string; width?: number; height?: number; anchor_paragraph?: number | null; anchor_context?: string | null };
 const STORAGE_BYTES = 2 * 1024 * 1024;
 const MAX_BASE64 = 4 * Math.ceil(STORAGE_BYTES / 3);
 const MAX_INPUT_BYTES = 50 * 1024 * 1024;
@@ -141,19 +142,90 @@ function ResizeHandle({ corner, disabled, scale, start, move, end, cancel, adjus
     <View pointerEvents="none" style={{ width: 11, height: 11, backgroundColor: '#1478f4', borderColor: '#fff', borderWidth: 1, borderRadius: 1 }} />
   </View>;
 }
-function Figure({ row, onScale, onRemove, busy, lockScroll }: { row: Row; onScale: (scale: number) => Promise<boolean>; onRemove: () => void; busy: boolean; lockScroll: (locked: boolean) => void }) {
-  const [ratio, setRatio] = useState(1);
+// Decode at most one large guest photo concurrently, and only for the open note.
+let previewWork: Promise<void> = Promise.resolve();
+function queueGuestPreview(work: () => Promise<void>) {
+  previewWork = previewWork.then(work).catch(() => undefined);
+}
+async function saveGuestPreview(noteId: string, row: Row, width: number, height: number, active: () => boolean) {
+  const resize = notePreviewResize(width, height);
+  if (!resize || !row.uri || !active()) return undefined;
+  const context = ImageManipulator.manipulate(row.uri);
+  try {
+    context.resize(resize);
+    const rendered = await context.renderAsync();
+    try {
+      if (!active()) return undefined;
+      const { uri } = await rendered.saveAsync({ format: row.media_type === 'image/png' ? SaveFormat.PNG : SaveFormat.JPEG, compress: .9 });
+      try { return active() ? guestPhotos.savePreview(noteId, row.id, row.media_type, uri) : undefined; }
+      finally { const temp = new File(uri); if (temp.exists) temp.delete(); }
+    } finally { rendered.release(); }
+  } finally { context.release(); }
+}
+function Figure({ noteId, row, selected, onSelect, onScale, onRemove, busy, lockScroll }: {
+  noteId: string; row: Row; selected: boolean; onSelect: () => void;
+  onScale: (scale: number) => Promise<boolean>; onRemove: () => void;
+  busy: boolean; lockScroll: (locked: boolean) => void;
+}) {
+  const { colors } = useBestpad();
+  const viewport = useWindowDimensions();
+  const [naturalRatio, setNaturalRatio] = useState(() => imageRatio(row.width, row.height));
+  const [previewUri, setPreviewUri] = useState(row.previewUri);
+  const [previewFailed, setPreviewFailed] = useState(false);
+  const [showOriginal, setShowOriginal] = useState(false);
+  const [viewError, setViewError] = useState(false);
+  const [sourceReady, setSourceReady] = useState(Boolean(row.previewUri) || !row.uri || Platform.OS !== 'ios');
+  const ratio = naturalRatio ?? 1;
   const [availableWidth, setAvailableWidth] = useState(0);
   const [draftScale, setDraftScale] = useState<number | null>(null);
   const drag = useRef<{ scale: number; width: number; height: number } | null>(null);
   const saving = useRef(false);
   const source = useMemo(() => ({ uri: row.uri || `data:${row.media_type};base64,${row.data}` }), [row.uri, row.data, row.media_type]);
+  const previewSource = useMemo(() => previewUri && !previewFailed ? { uri: previewUri } : source, [previewUri, previewFailed, source]);
+  const useGuestPreview = Platform.OS === 'ios' && Boolean(row.uri);
+  useEffect(() => {
+    let active = true;
+    const measuredWidth = row.width, measuredHeight = row.height;
+    const needsPreview = useGuestPreview && !row.previewUri;
+    if (!needsPreview) {
+      if (!imageRatio(measuredWidth, measuredHeight)) {
+        void Image.getSize(row.previewUri || source.uri).then(({ width, height }) => {
+          if (active) setNaturalRatio(value => value ?? imageRatio(width, height));
+        }).catch(() => undefined);
+      }
+      return () => { active = false; };
+    }
+    // Let the editor lay out first. Missing/corrupt derivatives fall back to the saved original.
+    const idle = setTimeout(() => queueGuestPreview(async () => {
+      if (!active) return;
+      try {
+        const dimensions = measuredWidth && measuredHeight && imageRatio(measuredWidth, measuredHeight)
+          ? { width: measuredWidth, height: measuredHeight } : await Image.getSize(source.uri);
+        if (!active) return;
+        setNaturalRatio(value => value ?? imageRatio(dimensions.width, dimensions.height));
+        const cached = await saveGuestPreview(noteId, row, dimensions.width, dimensions.height, () => active);
+        if (active && cached) setPreviewUri(cached);
+      } finally { if (active) setSourceReady(true); }
+    }), 50);
+    return () => { active = false; clearTimeout(idle); };
+  // Row data is immutable except for scale/anchor; those should not re-run the decoder.
+  // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [noteId, row.id, row.previewUri, row.width, row.height, source.uri, useGuestPreview]);
   const scale = draftScale ?? row.scale;
   const photoWidth = Math.max(1, availableWidth - PHOTO_INSET * 2);
   const full = fitNoteImage(photoWidth, ratio, 100);
   const display = fitNoteImage(photoWidth, ratio, scale);
+  function openOriginal() {
+    Keyboard.dismiss();
+    if (row.uri && Platform.OS === 'ios') {
+      void new File(row.uri).preview().catch(() => { setViewError(false); setShowOriginal(true); });
+    } else {
+      setViewError(false);
+      setShowOriginal(true);
+    }
+  }
   function measure(width: number, height: number) {
-    if (width > 0 && height > 0) setRatio(width / height);
+    setNaturalRatio(value => value ?? imageRatio(width, height));
   }
   function finish(next: number) {
     if (saving.current || busy || next === row.scale) { setDraftScale(null); return; }
@@ -171,22 +243,41 @@ function Figure({ row, onScale, onRemove, busy, lockScroll }: { row: Row; onScal
     drag.current = null;
     if (from) finish(photoCornerScale(from.scale, from.width, from.height, corner, dx, dy));
   }
+  const inline = sourceReady && availableWidth > 0 ? <Image source={previewSource} resizeMode="contain" resizeMethod="scale"
+    onLoad={event => measure(event.nativeEvent.source.width, event.nativeEvent.source.height)}
+    onError={() => { if (previewUri && !previewFailed) setPreviewFailed(true); }} style={display} /> : null;
   return <View onLayout={event => setAvailableWidth(event.nativeEvent.layout.width)} style={{ marginTop: 6 }}>
     <View style={{ width: display.width + PHOTO_INSET * 2, height: display.height + PHOTO_INSET * 2,
       alignSelf: 'center', padding: PHOTO_INSET }}>
-      <Image accessible accessibilityLabel={row.filename} source={source} resizeMode="contain" resizeMethod="scale"
-        onLoad={event => measure(event.nativeEvent.source.width, event.nativeEvent.source.height)} style={display} />
-      {PHOTO_CORNERS.map(corner => <ResizeHandle key={corner.name} corner={corner} scale={scale} disabled={busy}
+      {Platform.OS === 'ios' ? <Pressable accessibilityRole="button" accessibilityLabel={row.filename}
+        accessibilityHint={selected ? 'Open the original photo' : 'Select photo to show its controls'}
+        accessibilityState={{ selected }} onPress={() => {
+          Keyboard.dismiss();
+          if (selected) openOriginal(); else onSelect();
+        }} style={{ ...display, backgroundColor: colors.secondary, borderRadius: 4, overflow: 'hidden' }}>
+        {inline}
+      </Pressable> : <View accessible accessibilityLabel={row.filename}>{inline}</View>}
+      {selected && PHOTO_CORNERS.map(corner => <ResizeHandle key={corner.name} corner={corner} scale={scale} disabled={busy}
         lockScroll={lockScroll} start={start} move={move} end={end} cancel={() => { drag.current = null; setDraftScale(null); }}
         adjust={delta => finish(Math.max(25, Math.min(100, row.scale + delta)))} />)}
     </View>
-    <View style={{ flexDirection: 'row', justifyContent: 'flex-end' }}>
-      {row.uri && Platform.OS === 'ios' ? <Action label="View original" disabled={busy} onPress={() => {
-        const file = new File(row.uri!);
-        void file.preview().catch(() => Alert.alert('Could not open photo', 'The original is still saved in the note.'));
-      }} /> : null}
-      <Action label="Remove" onPress={onRemove} disabled={busy} />
+    <View style={{ flexDirection: 'row', justifyContent: 'flex-end', minHeight: 44 }}>
+      {selected ? <>{Platform.OS === 'ios' && <Action label="View original" onPress={openOriginal} />}
+        <Action label="Remove" onPress={onRemove} disabled={busy} /></> : null}
     </View>
+    {showOriginal && <Modal animationType="fade" visible onRequestClose={() => setShowOriginal(false)}>
+      <SafeAreaView style={{ flex: 1, backgroundColor: '#000' }}>
+        <Pressable accessibilityRole="button" onPress={() => setShowOriginal(false)}
+          style={{ alignSelf: 'flex-end', paddingHorizontal: 20, minHeight: 44, justifyContent: 'center' }}>
+          <Text style={{ color: '#fff', fontWeight: '600' }}>Done</Text>
+        </Pressable>
+        {viewError ? <Text accessibilityRole="alert" style={{ color: '#fff', margin: 24 }}>Could not display this photo. It is still saved in the note.</Text>
+          : <ScrollView centerContent minimumZoomScale={1} maximumZoomScale={5} bouncesZoom contentContainerStyle={{ flexGrow: 1, justifyContent: 'center' }}>
+            <Image accessible accessibilityLabel={row.filename} source={source} resizeMode="contain" resizeMethod="scale"
+              onError={() => setViewError(true)} style={{ width: viewport.width, height: Math.min(viewport.height * .8, viewport.width / ratio) }} />
+          </ScrollView>}
+      </SafeAreaView>
+    </Modal>
   </View>;
 }
 export function useNoteImages(noteId: string, allowed: boolean, lockScroll: (locked: boolean) => void) {
@@ -195,6 +286,7 @@ export function useNoteImages(noteId: string, allowed: boolean, lockScroll: (loc
   const local = allowed && !user && Platform.OS !== 'web';
   const canAdd = allowed && (Boolean(user) || local);
   const [rows, setRows] = useState<Row[]>([]);
+  const [selectedPhoto, setSelectedPhoto] = useState<string | null>(null);
   const [notice, setNotice] = useState('');
   const [pending, setPending] = useState(false);
   const [localReady, setLocalReady] = useState(false);
@@ -269,7 +361,7 @@ export function useNoteImages(noteId: string, allowed: boolean, lockScroll: (loc
         try {
           if (!current() || !await store.prepareGuestPhoto(noteId) || !current()) return;
         } catch { if (current()) setNotice('Could not save this note on the device.'); return; }
-        const row: Row = { id: randomUUID(), filename, media_type: type, scale: 75, data: '',
+        const row: Row = { id: randomUUID(), filename, media_type: type, scale: 75, data: '', width: image.width, height: image.height,
           anchor_paragraph: anchor.paragraph, anchor_context: anchor.context };
         await changeLocal(() => {
           const localUri = guestPhotos.save(noteId, row, uri);
@@ -297,7 +389,7 @@ export function useNoteImages(noteId: string, allowed: boolean, lockScroll: (loc
     finally { picking.current = false; if (current()) setPending(false); }
   }
   function render(row: Row) {
-    return <Figure key={row.id} row={row} busy={pending} lockScroll={lockScroll}
+    return <Figure key={row.id} noteId={noteId} row={row} selected={Platform.OS !== 'ios' || selectedPhoto === row.id} onSelect={() => setSelectedPhoto(row.id)} busy={pending} lockScroll={lockScroll}
       onScale={scale => local ? changeLocal(() => {
         const updated = {...row, scale};
         guestPhotos.setScale(noteId, row.id, scale);
