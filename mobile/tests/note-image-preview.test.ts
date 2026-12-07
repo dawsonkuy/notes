@@ -36,8 +36,8 @@ test('native editor displays originals inline and only exposes controls after se
   const component = await readFile(new URL('../src/components/NoteImages.tsx', import.meta.url), 'utf8');
   assert.match(component, /<Image source=\{source\} resizeMode="contain"/);
   assert.doesNotMatch(component, /ImageManipulator|previewSource|View original/);
-  assert.match(component, /selected && PHOTO_CORNERS\.map/);
-  assert.match(component, /selected && <View[\s\S]*?<IconButton name="trash-outline"/);
+  assert.match(component, /selected && !isMoving && PHOTO_CORNERS\.map/);
+  assert.match(component, /selected && !isMoving && <View[\s\S]*?<IconButton name="trash-outline"/);
   assert.match(component, /id === row\.id \? null : row\.id/);
   assert.match(component, /read_note_image_file/);
   assert.match(component, /add_original_inline_note_image/);

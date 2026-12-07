@@ -9,8 +9,9 @@ import { Pressable } from '../../components/HapticPressable';
 import { applyInlineStyle, inlineStyles, inferTextEditRange, sliceInlineRuns, breakParagraph, joinBackward, replaceParagraphText, fromBlocks, isTrashed, noteName, toBlocks, type Block, type InlineRun, type InlineStyle, type Note } from '../../model';
 import { Button, Icon, IconButton, SaveStatus, ui } from '../../components/ui';
 import { NotePassword } from '../../components/NotePassword';
-import { useNoteImages } from '../../components/NoteImages';
+import { useNoteImages, type NotePhotoRow } from '../../components/NoteImages';
 import { photoAnchor, resolvePhotoAnchor } from '../../notePhotoAnchor';
+import { dropParagraph, paragraphBelowPhoto, photoAlignment, photoDropAlignment, type PhotoAlignment } from '../../photoPlacement';
 import { clearFaceIdKey, faceIdAvailable, faceIdEnabled, saveFaceIdKey } from '../../biometric';
 import type { AlertButton } from 'react-native';
 import { recordEditorEdit, travelEditorHistory, type EditorHistory, type EditOrigin } from '../../editorHistory';
@@ -74,6 +75,8 @@ function NoteEditor({ note, focusOnOpen = false, initialY = 0 }: { note: Note; f
   const viewport = useRef({ height: 0, offset: 0 });
   const resume = useEditorResume(note.id, initialY, scroll);
   const layouts = useRef<Record<string, { y: number; height: number }>>({});
+  const flowBoxes = useRef<Record<string, { y: number; height: number }>>({});
+  const textHeights = useRef<Record<string, number>>({});
   function keepCaretVisible() {
     const selection = cursor.current, block = blocksRef.current.find(item => item.id === selection.id), layout = layouts.current[selection.id];
     if (!block || !layout || !inputs.current[selection.id]?.isFocused() || selection.start !== selection.end || !viewport.current.height) return;
@@ -101,7 +104,7 @@ function NoteEditor({ note, focusOnOpen = false, initialY = 0 }: { note: Note; f
     scroll.current?.setNativeProps({ scrollEnabled: !locked });
     setPhotoResizeActive(locked);
   }
-  const photos = useNoteImages(note.id, !note.sealed, lockPhotoScroll);
+  const photos = useNoteImages(note.id, !note.sealed, lockPhotoScroll, dropPhoto, alignPhoto);
   const [photoBlocks, setPhotoBlocks] = useState<Record<string, string>>({});
   const photoParagraphs = blocks.filter(block => !block.divider);
   const paragraphs = photoParagraphs.map(block => block.text);
@@ -124,7 +127,6 @@ function NoteEditor({ note, focusOnOpen = false, initialY = 0 }: { note: Note; f
       if (targetId) setPhotoBlocks(current => ({ ...current, [id]: targetId }));
     });
   };
-  const addPhoto = () => addPhotoAt(cursor.current.id);
   const runQueuedPhoto = () => {
     const action = queuedPhoto.current;
     queuedPhoto.current = null;
@@ -138,10 +140,54 @@ function NoteEditor({ note, focusOnOpen = false, initialY = 0 }: { note: Note; f
     // iOS needs the Add sheet fully dismissed before presenting the photo picker.
     if (Platform.OS !== 'ios') requestAnimationFrame(runQueuedPhoto);
   };
-  const renderPhoto = (row: (typeof photos.rows)[number]) => <View key={row.id} onLayout={event => {
+  function recordParagraph(id: string) {
+    const flow = flowBoxes.current[id], height = textHeights.current[id];
+    if (flow && height != null) layouts.current[id] = { y: flow.y, height };
+    keepCaretVisible();
+  }
+  function placePhoto(row: NotePhotoRow, blockId: string | undefined, alignment: PhotoAlignment) {
+    const active = blocksRef.current.filter(block => !block.divider);
+    const index = active.findIndex(block => block.id === blockId);
+    if (index < 0) return;
+    const anchor = photoAnchor(active.map(block => block.text), index);
+    void photos.move(row, anchor, alignment).then(saved => {
+      if (saved) setPhotoBlocks(current => ({ ...current, [row.id]: blockId! }));
+    });
+  }
+  function alignPhoto(row: NotePhotoRow, alignment: PhotoAlignment) {
+    const id = photoParagraphs.find(block => photosByBlock.get(block.id)?.some(item => item.id === row.id))?.id;
+    placePhoto(row, id, alignment);
+  }
+  function dropPhoto(row: NotePhotoRow, x: number, y: number) {
+    scroll.current?.measure((_x, _y, width, height, pageX, pageY) => {
+      // Keep drops in the editable viewer, not on the formatting toolbar.
+      if (x < pageX || x > pageX + width || y < pageY || y > pageY + height) return;
+      const targets = blocksRef.current.flatMap(block => {
+        const box = flowBoxes.current[block.id];
+        return block.divider || !box ? [] : [{ id: block.id, ...box }];
+      });
+      const target = dropParagraph(targets, y - pageY + viewport.current.offset);
+      if (target) placePhoto(row, target.id, photoDropAlignment(x - pageX, width));
+    });
+  }
+  function typeBelowPhoto(blockId?: string) {
+    const active = blocksRef.current;
+    const next = paragraphBelowPhoto(active, blockId);
+    photos.clearSelection();
+    if (next) { setPendingFocus({ id: next.id, start: 0, end: 0 }); return; }
+    const end = active.at(-1);
+    if (end && !end.divider && !end.text && end.id !== blockId) {
+      setPendingFocus({ id: end.id, start: 0, end: 0 }); return;
+    }
+    const blank: Block = { id: randomUUID(), text: '' };
+    emit([...active, blank]);
+    setPendingFocus({ id: blank.id, start: 0, end: 0 });
+  }
+  const renderPhoto = (row: NotePhotoRow, blockId?: string) => <View key={row.id} style={{ zIndex: photos.selectedPhoto === row.id ? 10 : 0 }} onLayout={event => {
     if (newPhoto.current !== row.id) return;
     newPhoto.current = null;
-    scroll.current?.scrollTo({ y: Math.max(0, event.nativeEvent.layout.y - 16), animated: true });
+    const top = blockId && flowBoxes.current[blockId]?.y;
+    if (typeof top === 'number') scroll.current?.scrollTo({ y: Math.max(0, top + event.nativeEvent.layout.y - 16), animated: true });
   }}>{photos.render(row)}</View>;
   const fontFamily = noteFontFamily(appearance.font, Platform.OS === 'ios');
   function emit(next: Block[], origin: EditOrigin = { kind: 'command' }, at = 0) {
@@ -392,7 +438,15 @@ function NoteEditor({ note, focusOnOpen = false, initialY = 0 }: { note: Note; f
   return <SafeAreaView edges={['top', 'left', 'right', 'bottom']} style={[ui.container, { backgroundColor: colors.primary }]}><KeyboardAvoidingView style={ui.container} behavior={Platform.OS === 'ios' ? 'padding' : undefined}>
     <View style={[ui.row, { justifyContent: 'space-between', paddingHorizontal: 16, paddingVertical: 6 }]}><Pressable accessibilityRole="button" accessibilityLabel="Notes" onPress={close} style={[ui.row, { minHeight: 44 }]}><Icon name="chevron-back" /><Text style={{ color: colors.font, fontSize: 15 }}>Notes</Text></Pressable><View style={ui.row}>{snapshot.workspace.tabs.some(item => item.id === note.id && Boolean(item.sealed)) && <IconButton name="lock-closed-outline" label="Protected note options" onPress={securityOptions} />}<IconButton name="share-outline" label="Share note" onPress={shareNoteContents} /></View></View>
     <ScrollView ref={scroll} scrollEnabled={!photoResizeActive} onLayout={event => { viewport.current.height = event.nativeEvent.layout.height; resume.onViewport(viewport.current.height); keepCaretVisible(); }} onContentSizeChange={resume.onContent} onScrollBeginDrag={event => resume.takeControl(event.nativeEvent.contentOffset.y)} onScroll={event => { viewport.current.offset = event.nativeEvent.contentOffset.y; resume.onScroll(viewport.current.offset); }} scrollEventThrottle={16} keyboardShouldPersistTaps="handled" keyboardDismissMode={Platform.OS === 'ios' ? 'interactive' : 'on-drag'} contentContainerStyle={{ padding: 24, paddingTop: 20, paddingBottom: 24, flexGrow: 1 }}>
-      {blocks.map((block, index) => block.divider ? <View key={block.id} style={[ui.row, { marginVertical: 10 }]}><View style={{ height: 1, flex: 1, backgroundColor: colors.border }} /><IconButton name="close" label="Remove divider" onPress={() => { const next = blocks.filter(item => item.id !== block.id); emit(next.length ? next : [{ id: randomUUID(), text: '' }]); }} /></View> : <React.Fragment key={block.id}><View onLayout={event => { layouts.current[block.id] = event.nativeEvent.layout; keepCaretVisible(); }} style={{ flexDirection: 'row', alignItems: 'flex-start' }}>{(block.list === 'checked' || block.list === 'unchecked') ? <Pressable accessibilityRole="checkbox" accessibilityState={{ checked: block.list === 'checked' }} accessibilityLabel={block.text || 'Task'} onPress={() => emit(blocks.map(item => item.id === block.id ? { ...item, list: item.list === 'checked' ? 'unchecked' : 'checked' } : item))} style={{ minWidth: 38, minHeight: 40, paddingTop: 4 }}><Icon name={block.list === 'checked' ? 'checkbox-outline' : 'square-outline'} /></Pressable> : (block.list === 'bullet' || block.list === 'ordered') ? <View accessible={false} style={{ width: 38, paddingTop: 2, alignItems: 'flex-start' }}><Text style={{ color: colors.font, fontSize: appearance.size, lineHeight: appearance.size * 1.55 }}>{block.list === 'bullet' ? '•' : `${orderedNumber(blocks, index)}.`}</Text></View> : null}
+      {blocks.map((block, index) => {
+        if (block.divider) return <View key={block.id} style={[ui.row, { marginVertical: 10 }]}><View style={{ height: 1, flex: 1, backgroundColor: colors.border }} /><IconButton name="close" label="Remove divider" onPress={() => { const next = blocks.filter(item => item.id !== block.id); emit(next.length ? next : [{ id: randomUUID(), text: '' }]); }} /></View>;
+        const attached = photosByBlock.get(block.id) ?? [];
+        // A side-aligned photo takes a column next to this paragraph, never
+        // an overlay; following paragraphs always return to the full width.
+        const sidePhoto = attached.find(row => photoAlignment(row.alignment) !== 'center');
+        const side = photoAlignment(sidePhoto?.alignment);
+        const selected = attached.some(row => row.id === photos.selectedPhoto);
+        const paragraphInput = <View onLayout={event => { textHeights.current[block.id] = event.nativeEvent.layout.height; recordParagraph(block.id); }} style={{ flexDirection: 'row', alignItems: 'flex-start' }}>{(block.list === 'checked' || block.list === 'unchecked') ? <Pressable accessibilityRole="checkbox" accessibilityState={{ checked: block.list === 'checked' }} accessibilityLabel={block.text || 'Task'} onPress={() => emit(blocks.map(item => item.id === block.id ? { ...item, list: item.list === 'checked' ? 'unchecked' : 'checked' } : item))} style={{ minWidth: 38, minHeight: 40, paddingTop: 4 }}><Icon name={block.list === 'checked' ? 'checkbox-outline' : 'square-outline'} /></Pressable> : (block.list === 'bullet' || block.list === 'ordered') ? <View accessible={false} style={{ width: 38, paddingTop: 2, alignItems: 'flex-start' }}><Text style={{ color: colors.font, fontSize: appearance.size, lineHeight: appearance.size * 1.55 }}>{block.list === 'bullet' ? '•' : `${orderedNumber(blocks, index)}.`}</Text></View> : null}
       <TextInput
         ref={input => { inputs.current[block.id] = input; }}
         accessibilityLabel={block.heading ? `Heading ${block.heading}` : block.list === 'bullet' ? `Bulleted list item ${index + 1}` : block.list === 'ordered' ? `Numbered list item ${orderedNumber(blocks, index)}` : block.list ? `Checklist item ${index + 1}` : `Note paragraph ${index + 1}`}
@@ -455,10 +509,28 @@ function NoteEditor({ note, focusOnOpen = false, initialY = 0 }: { note: Note; f
             ))}
           </Text>
         ) : null}
-      </TextInput></View>
-      {photosByBlock.get(block.id)?.map(renderPhoto)}</React.Fragment>)}
-      {photosByBlock.get(undefined)?.map(renderPhoto)}
-      <Pressable accessibilityRole="button" accessibilityLabel="Continue writing" onPress={() => { const last = blocksRef.current.findLast(item => !item.divider); if (last) setPendingFocus({ id: last.id, start: last.text.length, end: last.text.length }); }} style={{ minHeight: 100, flexGrow: 1 }} />
+      </TextInput></View>;
+        const sideColumn = sidePhoto && <View style={{ width: '47%', alignSelf: 'flex-start', zIndex: selected ? 10 : 0 }}>{renderPhoto(sidePhoto, block.id)}</View>;
+        return <View key={block.id} onLayout={event => {
+          flowBoxes.current[block.id] = event.nativeEvent.layout;
+          recordParagraph(block.id);
+        }} style={{ zIndex: selected ? 20 : 0 }}>
+          <View style={{ flexDirection: 'row', alignItems: 'flex-start', gap: sidePhoto ? 6 : 0 }}>
+            {side === 'left' ? sideColumn : null}
+            <View style={{ flex: 1, minWidth: 0 }}>{paragraphInput}</View>
+            {side === 'right' ? sideColumn : null}
+          </View>
+          {attached.filter(row => row.id !== sidePhoto?.id).map(row => renderPhoto(row, block.id))}
+          {attached.length > 0 && <Pressable accessibilityRole="button" accessibilityLabel="Type below photo" haptic={false}
+            onPress={() => typeBelowPhoto(block.id)} style={{ minHeight: 32 }} />}
+        </View>;
+      })}
+      {photosByBlock.get(undefined)?.map(row => renderPhoto(row))}
+      <Pressable accessibilityRole="button" accessibilityLabel="Continue writing" onPress={() => {
+        const last = blocksRef.current.findLast(item => !item.divider);
+        if (!last || photosByBlock.get(last.id)?.length || photosByBlock.get(undefined)?.length) { typeBelowPhoto(last?.id); return; }
+        setPendingFocus({ id: last.id, start: last.text.length, end: last.text.length });
+      }} style={{ minHeight: 100, flexGrow: 1 }} />
     </ScrollView>
     <View style={{ paddingHorizontal: 12, paddingTop: 10, paddingBottom: 8, borderTopWidth: 1, borderTopColor: colors.border }}>
       {photos.notice ? <Text accessibilityRole="alert" style={{ color: colors.font, marginBottom: 6 }}>{photos.notice}</Text> : null}
@@ -467,7 +539,6 @@ function NoteEditor({ note, focusOnOpen = false, initialY = 0 }: { note: Note; f
         <IconButton label="Undo edit" name="arrow-undo-outline" disabled={!historyCounts.undo} onPress={() => travel('undo')} />
         <IconButton label="Redo edit" name="arrow-redo-outline" disabled={!historyCounts.redo} onPress={() => travel('redo')} />
         <ToolbarAction label="Add" active={false} onPress={() => { setInsertPreviewNow(new Date()); setInsertOpen(true); }} />
-        {photos.canAdd ? <IconButton name="image-outline" label="Add photo" disabled={photos.disabled} onPress={addPhoto} /> : null}
         <ToolbarAction label="H1" active={blocks.some(b => b.id === toolbarCursor.id && b.heading === 1)} onPress={() => setHeading(1)} />
         <ToolbarAction label="H2" active={blocks.some(b => b.id === toolbarCursor.id && b.heading === 2)} onPress={() => setHeading(2)} />
         <ToolbarAction label="H3" active={blocks.some(b => b.id === toolbarCursor.id && b.heading === 3)} onPress={() => setHeading(3)} />
