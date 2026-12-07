@@ -40,7 +40,7 @@ export function useRememberProtectedNote(id: string, protectedNote: boolean) {
   }, [id, protectedNote, user]));
 }
 
-export function useEditorResume(id: string, initialY: number, scroll: import("react").RefObject<ScrollView | null>) {
+export function useEditorResume(id: string, initialY: number, scroll: import('react').RefObject<import('react').ComponentRef<typeof ScrollView> | null>) {
   const { store, snapshot: { user } } = useBestpad();
   const dimensions = useRef({ content: 0, viewport: 0 });
   const pending = useRef(Platform.OS === 'ios' && initialY > 0 ? initialY : null);
