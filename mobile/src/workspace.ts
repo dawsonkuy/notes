@@ -2,7 +2,7 @@ import { protectNote, unlockNote, encryptNote, decryptNote, type Random } from '
 import { moveEntry, removeFolder } from './organization';
 import { mergeWorkspaceNotes, type ImportResult } from './backupData';
 import { ensureLiveNote, isTrashed, newNote, starterNoteId, validWorkspace, type Note, type Workspace } from './model';
-export type Status = 'loading' | 'local' | 'pending' | 'saving' | 'saved' | 'offline' | 'conflict' | 'cache-error';
+export type Status = 'loading' | 'syncing' | 'local' | 'pending' | 'saving' | 'saved' | 'offline' | 'conflict' | 'cache-error';
 export interface Storage { getItem(key: string): Promise<string | null>; setItem(key: string, value: string): Promise<unknown> }
 export interface Remote { read(user: string): Promise<{ workspace: Workspace; revision: number } | null>; write(user: string, workspace: Workspace, revision: number | null): Promise<number> }
 export class ConflictError extends Error {}
@@ -19,7 +19,7 @@ type Cache = Workspace & { revision: number | null; dirty: boolean };
 type GuestPhotos = { has(noteId: string): boolean; removeNote(noteId: string): void };
 export class WorkspaceStore {
   private listeners = new Set<() => void>();
-  private refreshing = false; private generation = 0; private connectionRequest = 0; private revision: number | null = null; private dirty = false; private ready = false; private writing = false; private conflict = false;
+  private refreshingGeneration: number | null = null; private generation = 0; private connectionRequest = 0; private revision: number | null = null; private dirty = false; private ready = false; private writing = false; private conflict = false;
   private timer: ReturnType<typeof setTimeout> | undefined; private cacheQueue = Promise.resolve(); private connected = false; private version = 0;
   private snapshot: Snapshot;
   private keyEpoch = 0;
@@ -48,31 +48,55 @@ export class WorkspaceStore {
     if (request !== this.connectionRequest) return; // An account switch superseded this load.
     this.lockAll(); this.connected = true; const generation = ++this.generation; clearTimeout(this.timer);
     this.ready = false; this.conflict = false; this.dirty = false; this.revision = null;
-    this.emit({ loading: true, status: 'loading', user });
+    // Never relabel a previous account's workspace as the newly selected one.
+    const note = newNote(this.id());
+    const empty: Workspace = { tabs: [note], activeId: note.id };
+    this.emit({ workspace: empty, loading: true, status: 'loading', user });
     await withDeadline(this.cacheQueue, 7000).catch(() => undefined);
     let cached: Cache | null = null;
     try { const raw = JSON.parse(await withDeadline(this.storage.getItem(this.key()), 7000) || 'null'); if (validWorkspace(raw)) cached = raw as Cache; } catch { /* Recover with cloud contents or an empty local workspace. */ }
     if (generation !== this.generation) return;
-    const note = newNote(this.id());
-    let workspace: Workspace = cached ? ensureLiveNote({ tabs: cached.tabs, folders: cached.folders || [], activeId: cached.activeId }, this.id) : { tabs: [note], activeId: note.id };
+    let workspace: Workspace = cached ? ensureLiveNote({ tabs: cached.tabs, folders: cached.folders || [], activeId: cached.activeId }, this.id) : empty;
     this.revision = Number.isInteger(cached?.revision) ? cached!.revision : null; this.dirty = Boolean(cached?.dirty && user);
     if (!user) { this.emit({ workspace, loading: false, status: 'local' }); return; }
+    this.refreshingGeneration = generation;
+    // A verified account's cached workspace can be edited immediately. Keep
+    // writes gated on the first cloud revision so offline typing isn't lost.
+    if (cached) this.emit({ workspace, loading: false, status: 'syncing' });
     try {
       const row = await withDeadline(this.remote.read(user));
       if (generation !== this.generation) return;
       if (row && !validWorkspace(row.workspace)) throw new Error('Invalid cloud notes');
+      if (cached) workspace = this.snapshot.workspace;
       if (this.dirty && cached) this.conflict = this.revision !== (row?.revision ?? null);
-      else if (row) { workspace = ensureLiveNote(row.workspace, this.id); this.revision = row.revision; }
-      else { this.revision = null; this.dirty = true; }
+      else if (row) {
+        if (!cached || this.revision !== row.revision) {
+          const activeId = workspace.activeId;
+          workspace = ensureLiveNote({
+            ...row.workspace,
+            activeId: row.workspace.tabs.some(note => note.id === activeId && !isTrashed(note))
+              ? activeId : row.workspace.activeId,
+          }, this.id);
+          this.version++;
+        }
+        this.revision = row.revision;
+      } else { this.revision = null; this.dirty = true; }
       this.ready = true;
       this.emit({ workspace, loading: false, status: this.conflict ? 'conflict' : this.dirty ? 'pending' : 'saved' });
-      await this.cache(); this.schedule();
-    } catch { if (generation === this.generation) this.emit({ workspace, loading: false, status: 'offline' }); }
+      await this.cache();
+      if (generation === this.generation) this.schedule();
+    } catch {
+      if (generation === this.generation) this.emit({
+        workspace: cached ? this.snapshot.workspace : workspace, loading: false, status: 'offline',
+      });
+    } finally {
+      if (this.refreshingGeneration === generation) this.refreshingGeneration = null;
+    }
   }
   update(workspace: Workspace) {
     if (this.snapshot.loading || !validWorkspace(workspace)) return;
     this.version++; this.dirty = Boolean(this.snapshot.user);
-    this.emit({ workspace, status: !this.snapshot.user ? 'local' : this.conflict ? 'conflict' : !this.ready ? 'offline' : 'pending' });
+    this.emit({ workspace, status: !this.snapshot.user ? 'local' : this.conflict ? 'conflict' : !this.ready && this.refreshingGeneration === this.generation ? 'syncing' : !this.ready ? 'offline' : 'pending' });
     void this.cache(); this.schedule();
   }
   updateNote(note: Note) {
@@ -259,9 +283,9 @@ export class WorkspaceStore {
   // replaces unsaved text with an older AsyncStorage snapshot.
   async recoverConnection() {
     const user = this.snapshot.user;
-    if (!user || this.snapshot.loading || this.ready || this.refreshing || this.writing) return;
+    if (!user || this.snapshot.loading || this.ready || this.refreshingGeneration === this.generation || this.writing) return;
     const generation = this.generation;
-    this.refreshing = true;
+    this.refreshingGeneration = generation;
     try {
       const row = await withDeadline(this.remote.read(user));
       if (generation !== this.generation) return;
@@ -285,7 +309,7 @@ export class WorkspaceStore {
       this.schedule();
     } catch {
       if (generation === this.generation) this.emit({ status: 'offline' });
-    } finally { this.refreshing = false; }
+    } finally { if (this.refreshingGeneration === generation) this.refreshingGeneration = null; }
   }
   async flush() {
     clearTimeout(this.timer);
@@ -306,13 +330,13 @@ export class WorkspaceStore {
   }
   async refresh() {
     const user = this.snapshot.user;
-    if (!user || this.snapshot.loading || this.refreshing || this.writing || this.conflict) return;
+    if (!user || this.snapshot.loading || this.refreshingGeneration === this.generation || this.writing || this.conflict) return;
     if (!this.ready) { await this.recoverConnection(); return; }
     // Foreground polling also serves as a watchdog for debounced saves whose
     // timer was suspended when iOS backgrounded the app.
     if (this.dirty) { await this.flush(); return; }
     const generation = this.generation, version = this.version;
-    this.refreshing = true;
+    this.refreshingGeneration = generation;
     try {
       const row = await withDeadline(this.remote.read(user));
       if (generation !== this.generation || version !== this.version || this.dirty || this.writing || !row || !validWorkspace(row.workspace)) return;
@@ -322,7 +346,7 @@ export class WorkspaceStore {
       this.revision = row.revision; this.version++;
       this.emit({ workspace, status: 'saved' }); await this.cache();
     } catch { /* Keep the local copy; the next event or fallback timer retries. */ }
-    finally { this.refreshing = false; }
+    finally { if (this.refreshingGeneration === generation) this.refreshingGeneration = null; }
   }
   async forgetAccount(user: string) {
     // Switch first so connect cannot recreate the deleted account's recovery cache.
@@ -359,3 +383,4 @@ export class WorkspaceStore {
   retry = () => this.snapshot.loading ? Promise.resolve() : !this.ready ? this.recoverConnection() : this.conflict ? Promise.resolve() : this.dirty ? this.flush() : this.refresh();
   dispose() { clearTimeout(this.timer); this.listeners.clear(); }
 }
+
