@@ -1,4 +1,5 @@
 import test from 'node:test';
+import { runInNewContext } from 'node:vm';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 const read = file => readFileSync(new URL('../' + file, import.meta.url), 'utf8');
@@ -123,4 +124,29 @@ test('buttons and note rows provide subtle pressed feedback without overriding d
   assert.match(library, /pressed && dragId !== item\.id/);
   assert.match(settings, /backgroundColor: pressed \? colors\.selected : colors\.secondary/);
   assert.match(editor, /transform: \[\{ scale: pressed \? \.97 : 1 \}\]/);
+});
+
+test('toolbar preview advances on the minute and refreshes after returning to the tab', () => {
+  const start = js.indexOf('const timestampPreviews = ');
+  const end = js.indexOf('function insertNoteItem(kind)', start);
+  assert.ok(start >= 0 && end > start);
+  let now = new Date(2026, 11, 6, 23, 59, 59, 900).getTime(), next;
+  const labels = ['date', 'time'].map(timestampPreview => ({ dataset: { timestampPreview }, textContent: '' }));
+  const listeners = {};
+  const document = { hidden: false, querySelectorAll: () => labels, addEventListener: (name, fn) => { listeners[name] = fn; } };
+  runInNewContext(js.slice(start, end), { Date: class extends Date { constructor() { super(now); } }, Intl, document,
+    window: { addEventListener: (name, fn) => { listeners[name] = fn; } },
+    clearTimeout: () => { next = undefined; }, setTimeout: (fn, delay) => { next = { fn, delay }; return 1; },
+  });
+  const original = labels.map(label => label.textContent);
+  assert.ok(original.every(Boolean));
+  assert.equal(next.delay, 100);
+  now += 100; next.fn();
+  assert.notEqual(labels[0].textContent, original[0]);
+  assert.notEqual(labels[1].textContent, original[1]);
+  assert.equal(next.delay, 60000);
+  document.hidden = true; listeners.visibilitychange(); assert.equal(next, undefined);
+  const midnight = labels[1].textContent;
+  now += 60000; document.hidden = false; listeners.visibilitychange();
+  assert.notEqual(labels[1].textContent, midnight);
 });

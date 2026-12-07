@@ -1,5 +1,5 @@
 import React, { useEffect, useLayoutEffect, useRef, useState } from 'react';
-import { ActivityIndicator, Alert, Keyboard, KeyboardAvoidingView, Modal, Platform, ScrollView, Share, Text, TextInput, View } from 'react-native';
+import { ActivityIndicator, Alert, AppState, Keyboard, KeyboardAvoidingView, Modal, Platform, ScrollView, Share, Text, TextInput, View } from 'react-native';
 import { SafeAreaView, useSafeAreaInsets } from 'react-native-safe-area-context';
 import { router, useLocalSearchParams } from 'expo-router';
 import { randomUUID } from 'expo-crypto';
@@ -14,6 +14,11 @@ import { photoAnchor, resolvePhotoAnchor } from '../../notePhotoAnchor';
 import { clearFaceIdKey, faceIdAvailable, faceIdEnabled, saveFaceIdKey } from '../../biometric';
 import type { AlertButton } from 'react-native';
 import { recordEditorEdit, travelEditorHistory, type EditorHistory, type EditOrigin } from '../../editorHistory';
+const insertPreviewFormat = {
+  date: new Intl.DateTimeFormat(undefined, { month: 'numeric', day: 'numeric' }),
+  time: new Intl.DateTimeFormat(undefined, { hour: 'numeric', minute: '2-digit' }),
+};
+
 type Cursor = { id: string; start: number; end: number };
 type InsertKind = 'heading-1' | 'heading-2' | 'heading-3' | 'bullet-list' | 'numbered-list' | 'checklist' | 'time' | 'date';
 function orderedNumber(blocks: Block[], index: number) {
@@ -33,6 +38,21 @@ function ToolbarAction({ label, active, onPress }: { label: ToolbarLabel; active
 function NoteEditor({ note, focusOnOpen = false }: { note: Note; focusOnOpen?: boolean }) {
   const { colors, appearance, snapshot, store } = useBestpad(), insets = useSafeAreaInsets();
   const [blocks, setBlocks] = useState(() => toBlocks(note, randomUUID)), [insertOpen, setInsertOpen] = useState(false);
+  const [insertPreviewNow, setInsertPreviewNow] = useState(() => new Date());
+  useEffect(() => {
+    if (!insertOpen) return;
+    let timer: ReturnType<typeof setTimeout>;
+    const refresh = () => {
+      clearTimeout(timer);
+      if (AppState.currentState === 'background' || AppState.currentState === 'inactive') return;
+      const now = new Date();
+      setInsertPreviewNow(now);
+      timer = setTimeout(refresh, 60000 - now.getTime() % 60000);
+    };
+    refresh();
+    const subscription = AppState.addEventListener('change', refresh);
+    return () => { clearTimeout(timer); subscription.remove(); };
+  }, [insertOpen]);
   const blocksRef = useRef(blocks); const noteRef = useRef(note);
   const displayed = useRef(JSON.stringify([note.text, note.content]));
   const history = useRef<EditorHistory>({ past: [], future: [] });
@@ -440,7 +460,7 @@ function NoteEditor({ note, focusOnOpen = false }: { note: Note; focusOnOpen?: b
       <ScrollView horizontal showsHorizontalScrollIndicator={false} keyboardShouldPersistTaps="always" contentContainerStyle={{ flexDirection: 'row', alignItems: 'center', gap: 7, paddingVertical: 2 }}>
         <IconButton label="Undo edit" name="arrow-undo-outline" disabled={!historyCounts.undo} onPress={() => travel('undo')} />
         <IconButton label="Redo edit" name="arrow-redo-outline" disabled={!historyCounts.redo} onPress={() => travel('redo')} />
-        <ToolbarAction label="Add" active={false} onPress={() => setInsertOpen(true)} />
+        <ToolbarAction label="Add" active={false} onPress={() => { setInsertPreviewNow(new Date()); setInsertOpen(true); }} />
         {photos.canAdd ? <IconButton name="image-outline" label="Add photo" disabled={photos.disabled} onPress={addPhoto} /> : null}
         <ToolbarAction label="H1" active={blocks.some(b => b.id === toolbarCursor.id && b.heading === 1)} onPress={() => setHeading(1)} />
         <ToolbarAction label="H2" active={blocks.some(b => b.id === toolbarCursor.id && b.heading === 2)} onPress={() => setHeading(2)} />
@@ -452,7 +472,7 @@ function NoteEditor({ note, focusOnOpen = false }: { note: Note; focusOnOpen?: b
       </ScrollView>
     </View>
     <Modal visible={insertOpen} transparent animationType="fade" onRequestClose={dismissInsert} onDismiss={runQueuedPhoto}><Pressable accessibilityRole="button" accessibilityLabel="Close Add menu" onPress={dismissInsert} style={{ flex: 1, justifyContent: 'flex-end', backgroundColor: '#0006' }}><Pressable accessibilityRole="none" onPress={() => undefined} style={{ padding: 20, paddingBottom: Math.max(insets.bottom, 20), maxHeight: '78%', backgroundColor: colors.secondary, borderTopLeftRadius: 24, borderTopRightRadius: 24 }}><Text style={{ color: colors.muted, marginBottom: 10 }}>Add</Text>
-      <ScrollView keyboardShouldPersistTaps="always">{([{ kind: 'photo', label: 'Photo', icon: 'image-outline' }, { kind: 'bullet-list', label: 'Bulleted list', icon: 'list-outline' }, { kind: 'numbered-list', label: 'Numbered list', icon: 'list-outline' }, { kind: 'checklist', label: 'Checklist', icon: 'checkbox-outline' }, { kind: 'time', label: 'Current time', icon: 'time-outline' }, { kind: 'date', label: 'Current date', icon: 'calendar-outline' }] as const).map(item => <Pressable key={item.kind} accessibilityRole="button" accessibilityLabel={item.label} disabled={item.kind === 'photo' && (!photos.canAdd || photos.disabled)} onPress={() => item.kind === 'photo' ? addPhotoFromMenu() : insert(item.kind)} style={({ pressed }) => [ui.row, { minHeight: 54, borderRadius: 10, backgroundColor: pressed ? colors.selected : 'transparent', opacity: item.kind === 'photo' && (!photos.canAdd || photos.disabled) ? .45 : pressed ? .9 : 1, transform: [{ scale: pressed ? .99 : 1 }] }]}><Icon name={item.icon} /><Text style={{ color: colors.font, fontSize: 16 }}>{item.label}</Text></Pressable>)}</ScrollView></Pressable></Pressable></Modal>
+      <ScrollView keyboardShouldPersistTaps="always">{([{ kind: 'photo', label: 'Photo', icon: 'image-outline' }, { kind: 'bullet-list', label: 'Bulleted list', icon: 'list-outline' }, { kind: 'numbered-list', label: 'Numbered list', icon: 'list-outline' }, { kind: 'checklist', label: 'Checklist', icon: 'checkbox-outline' }, { kind: 'time', label: 'Current time', icon: 'time-outline' }, { kind: 'date', label: 'Current date', icon: 'calendar-outline' }] as const).map(item => <Pressable key={item.kind} accessibilityRole="button" accessibilityLabel={item.label} accessibilityValue={item.kind === 'time' || item.kind === 'date' ? { text: insertPreviewFormat[item.kind].format(insertPreviewNow) } : undefined} disabled={item.kind === 'photo' && (!photos.canAdd || photos.disabled)} onPress={() => item.kind === 'photo' ? addPhotoFromMenu() : insert(item.kind)} style={({ pressed }) => [ui.row, { minHeight: 54, borderRadius: 10, backgroundColor: pressed ? colors.selected : 'transparent', opacity: item.kind === 'photo' && (!photos.canAdd || photos.disabled) ? .45 : pressed ? .9 : 1, transform: [{ scale: pressed ? .99 : 1 }] }]}><Icon name={item.icon} /><Text style={{ color: colors.font, fontSize: 16, flex: 1 }}>{item.label}</Text>{item.kind === 'time' || item.kind === 'date' ? <Text numberOfLines={1} style={{ color: colors.muted, fontSize: 12, fontVariant: ['tabular-nums'], marginRight: 8 }}>{insertPreviewFormat[item.kind].format(insertPreviewNow)}</Text> : null}</Pressable>)}</ScrollView></Pressable></Pressable></Modal>
   </KeyboardAvoidingView></SafeAreaView>;
 }
 export default function Editor() {

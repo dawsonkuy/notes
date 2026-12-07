@@ -254,6 +254,7 @@ img.small-brand-mark { display: block; object-fit: contain; padding: 3px; }
 .editor-format-toolbar{display:flex;align-items:center;gap:7px;flex-shrink:0;min-width:0;overflow-x:auto;overscroll-behavior-x:contain;padding:9px 38px;border-bottom:1px solid var(--soft-border);background:var(--canvas);scrollbar-width:thin}
 .editor-format-toolbar[hidden],.legacy-note-tools[hidden]{display:none!important}
 .editor-format-toolbar button{display:grid;place-items:center;flex:0 0 auto;min-width:42px;min-height:40px;padding:5px 10px;border:1px solid var(--soft-border);border-radius:9px;background:var(--control);color:var(--text);font-size:13px;font-weight:600;font-family:inherit;cursor:pointer;white-space:nowrap}
+.editor-format-toolbar button:has([data-timestamp-preview]){width:48px;padding-inline:2px;font:600 10px system-ui,sans-serif;font-variant-numeric:tabular-nums}
 .editor-format-toolbar button:hover{background:var(--selected)}
 .editor-format-toolbar button[aria-pressed=true]{border-color:var(--text);background:var(--selected);box-shadow:inset 0 0 0 1px var(--text)}
 .editor-format-toolbar button:focus-visible{outline:2px solid var(--text);outline-offset:2px}
