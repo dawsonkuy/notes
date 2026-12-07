@@ -17,7 +17,7 @@
     } catch { /* Use defaults when storage is unavailable. */ }
   </script>
   <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/quill@2.0.3/dist/quill.core.css">
-  <link rel="stylesheet" href="/style.css">
+  <link rel="stylesheet" href="/style.css?v=timestamp-preview-1">
   <link rel="stylesheet" href="/appearance.css">
   <script src="/appearance.js" defer></script>
   <script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2.119.0/dist/umd/supabase.js" defer></script>
@@ -28,7 +28,7 @@
   <script src="/workspace-backup.js?v=1" defer></script>
   <link rel="stylesheet" href="/note-images.css?v=web-original-1">
   <script src="/note-images.js?v=web-original-1" defer></script>
-  <script src="/app.js?v=web-original-1" defer></script>
+  <script src="/app.js?v=timestamp-preview-1" defer></script>
 </head>
 <body>
   <main id="notepad" class="notepad">
@@ -165,8 +165,8 @@
           <button type="button" data-insert="numbered-list" aria-label="Numbered list" title="Numbered list">1.</button>
           <button type="button" data-insert="checklist" aria-label="Checklist" title="Checklist">☐</button>
           <button type="button" data-insert="divider" aria-label="Divider" title="Divider">―</button>
-          <button type="button" data-insert="date" aria-label="Insert date" title="Insert date">▦</button>
-          <button type="button" data-insert="time" aria-label="Insert time" title="Insert time">◷</button>
+          <button type="button" data-insert="date" aria-label="Insert date" title="Insert date"><span data-timestamp-preview="date">Date</span></button>
+          <button type="button" data-insert="time" aria-label="Insert time" title="Insert time"><span data-timestamp-preview="time">Time</span></button>
           <button id="add-note-image" type="button" title="Add image" aria-label="Add image" hidden>
             <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true"><rect x="3" y="3" width="18" height="18" rx="3"></rect><circle cx="8.5" cy="8.5" r="1.5"></circle><path d="m21 16-5-5L5 21"></path></svg>
           </button>

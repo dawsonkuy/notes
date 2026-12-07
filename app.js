@@ -866,6 +866,25 @@ document.querySelectorAll('[data-inline-format]').forEach(button => {
     closeMenus();
   });
 });
+const timestampPreviews = {
+  date: new Intl.DateTimeFormat(undefined, { month: 'numeric', day: 'numeric' }),
+  time: new Intl.DateTimeFormat(undefined, { hour: 'numeric', minute: '2-digit' }),
+};
+let timestampPreviewTimer;
+function refreshTimestampPreviews() {
+  clearTimeout(timestampPreviewTimer);
+  if (document.hidden) return;
+  const now = new Date();
+  document.querySelectorAll('[data-timestamp-preview]').forEach(label => {
+    const value = timestampPreviews[label.dataset.timestampPreview].format(now);
+    if (label.textContent !== value) label.textContent = value;
+  });
+  timestampPreviewTimer = setTimeout(refreshTimestampPreviews, 60000 - now.getTime() % 60000);
+}
+document.addEventListener('visibilitychange', refreshTimestampPreviews);
+window.addEventListener('pageshow', refreshTimestampPreviews);
+refreshTimestampPreviews();
+
 function insertNoteItem(kind) {
   const command = slashCommand;
   closeMenus();
