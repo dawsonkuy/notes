@@ -12,7 +12,9 @@ import { supabase } from '../supabase';
 import { starterNoteId } from '../model';
 import { Pressable } from './HapticPressable';
 import type { PhotoAnchor } from '../notePhotoAnchor';
-import { fitNoteImage, imageRatio, notePreviewResize, photoCornerScale } from '../noteImagePresentation';
+import { fitNoteImage, imageRatio, NOTE_PREVIEW_EDGE, notePreviewResize, photoCornerScale } from '../noteImagePresentation';
+
+import { storedPhotoSize } from '../storedPhotoSize';
 
 type Row = { id: string; filename: string; media_type: OriginalPhotoType; scale: number; data: string; uri?: string; previewUri?: string; width?: number; height?: number; anchor_paragraph?: number | null; anchor_context?: string | null };
 const STORAGE_BYTES = 2 * 1024 * 1024;
@@ -142,23 +144,57 @@ function ResizeHandle({ corner, disabled, scale, start, move, end, cancel, adjus
     <View pointerEvents="none" style={{ width: 11, height: 11, backgroundColor: '#1478f4', borderColor: '#fff', borderWidth: 1, borderRadius: 1 }} />
   </View>;
 }
-// Decode at most one large guest photo concurrently, and only for the open note.
+// Decode at most one large photo concurrently, and only for the open note.
 let previewWork: Promise<void> = Promise.resolve();
-function queueGuestPreview(work: () => Promise<void>) {
+function queuePreview(work: () => Promise<void>) {
   previewWork = previewWork.then(work).catch(() => undefined);
 }
-async function saveGuestPreview(noteId: string, row: Row, width: number, height: number, active: () => boolean) {
-  const resize = notePreviewResize(width, height);
-  if (!resize || !row.uri || !active()) return undefined;
-  const context = ImageManipulator.manipulate(row.uri);
+const CLOUD_PREVIEW_LIMIT = 4 * 1024 * 1024;
+const cloudPreviews = new Map<string, string>();
+let cloudScope: string | null = null;
+let stopCloudScope: (() => void) | undefined;
+type BestpadStore = ReturnType<typeof useBestpad>['store'];
+function setCloudScope(store: BestpadStore, user: string) {
+  if (cloudScope === user) return;
+  stopCloudScope?.();
+  cloudPreviews.clear();
+  cloudScope = user;
+  stopCloudScope = store.subscribe(() => {
+    if (store.getSnapshot().user === user) return;
+    cloudPreviews.clear();
+    cloudScope = null;
+    stopCloudScope?.();
+    stopCloudScope = undefined;
+  });
+}
+function cacheCloudPreview(key: string, uri: string) {
+  if (uri.length > CLOUD_PREVIEW_LIMIT / 2) return;
+  cloudPreviews.delete(key);
+  cloudPreviews.set(key, uri);
+  let total = Array.from(cloudPreviews.values()).reduce((sum, value) => sum + value.length, 0);
+  for (const [id, value] of cloudPreviews) {
+    if (total <= CLOUD_PREVIEW_LIMIT && cloudPreviews.size <= 12) break;
+    total -= value.length;
+    cloudPreviews.delete(id);
+  }
+}
+async function makePreview(noteId: string, row: Row, sourceUri: string, width: number, height: number, active: () => boolean) {
+  if (!notePreviewResize(width, height) || !active()) return undefined;
+  // iOS uses ImageIO thumbnail decoding for files and data URLs. Never write the
+  // cloud original to disk or overwrite the guest file with its smaller derivative.
+  const context = ImageManipulator.manipulate(sourceUri, { maxWidth: NOTE_PREVIEW_EDGE, maxHeight: NOTE_PREVIEW_EDGE });
   try {
-    context.resize(resize);
     const rendered = await context.renderAsync();
     try {
       if (!active()) return undefined;
-      const { uri } = await rendered.saveAsync({ format: row.media_type === 'image/png' ? SaveFormat.PNG : SaveFormat.JPEG, compress: .9 });
-      try { return active() ? guestPhotos.savePreview(noteId, row.id, row.media_type, uri) : undefined; }
-      finally { const temp = new File(uri); if (temp.exists) temp.delete(); }
+      const { uri, base64 } = await rendered.saveAsync({
+        format: row.media_type === 'image/png' ? SaveFormat.PNG : SaveFormat.JPEG, compress: .9, base64: !row.uri,
+      });
+      try {
+        if (!active()) return undefined;
+        if (row.uri) return guestPhotos.savePreview(noteId, row.id, row.media_type, uri);
+        return base64 && base64.length <= CLOUD_PREVIEW_LIMIT / 2 ? `data:${row.media_type};base64,${base64}` : undefined;
+      } finally { const temp = new File(uri); if (temp.exists) temp.delete(); }
     } finally { rendered.release(); }
   } finally { context.release(); }
 }
@@ -167,14 +203,23 @@ function Figure({ noteId, row, selected, onSelect, onScale, onRemove, busy, lock
   onScale: (scale: number) => Promise<boolean>; onRemove: () => void;
   busy: boolean; lockScroll: (locked: boolean) => void;
 }) {
-  const { colors } = useBestpad();
+  const { colors, snapshot, store } = useBestpad();
+  const user = snapshot.user;
+  const cloudKey = user && `${noteId}:${row.id}`;
+  const cachedCloud = Platform.OS === 'ios' && cloudScope === user && cloudKey ? cloudPreviews.get(cloudKey) : undefined;
+  const dimensions = useMemo(() => row.width && row.height && imageRatio(row.width, row.height)
+    ? { width: row.width, height: row.height }
+    : Platform.OS === 'ios' && !row.uri ? storedPhotoSize(row.data, row.media_type) : undefined,
+  [row.width, row.height, row.uri, row.data, row.media_type]);
   const viewport = useWindowDimensions();
-  const [naturalRatio, setNaturalRatio] = useState(() => imageRatio(row.width, row.height));
-  const [previewUri, setPreviewUri] = useState(row.previewUri);
+  const [naturalRatio, setNaturalRatio] = useState(() => imageRatio(dimensions?.width, dimensions?.height));
+  const [previewUri, setPreviewUri] = useState(row.previewUri || cachedCloud);
   const [previewFailed, setPreviewFailed] = useState(false);
   const [showOriginal, setShowOriginal] = useState(false);
   const [viewError, setViewError] = useState(false);
-  const [sourceReady, setSourceReady] = useState(Boolean(row.previewUri) || !row.uri || Platform.OS !== 'ios');
+  const generate = Platform.OS === 'ios' && !row.previewUri &&
+    (Boolean(row.uri) || Boolean(dimensions && notePreviewResize(dimensions.width, dimensions.height)));
+  const [sourceReady, setSourceReady] = useState(Boolean(row.previewUri || cachedCloud) || !generate);
   const ratio = naturalRatio ?? 1;
   const [availableWidth, setAvailableWidth] = useState(0);
   const [draftScale, setDraftScale] = useState<number | null>(null);
@@ -182,35 +227,38 @@ function Figure({ noteId, row, selected, onSelect, onScale, onRemove, busy, lock
   const saving = useRef(false);
   const source = useMemo(() => ({ uri: row.uri || `data:${row.media_type};base64,${row.data}` }), [row.uri, row.data, row.media_type]);
   const previewSource = useMemo(() => previewUri && !previewFailed ? { uri: previewUri } : source, [previewUri, previewFailed, source]);
-  const useGuestPreview = Platform.OS === 'ios' && Boolean(row.uri);
   useEffect(() => {
     let active = true;
-    const measuredWidth = row.width, measuredHeight = row.height;
-    const needsPreview = useGuestPreview && !row.previewUri;
-    if (!needsPreview) {
-      if (!imageRatio(measuredWidth, measuredHeight)) {
+    const current = () => active && store.getSnapshot().user === user;
+    if (user && generate) setCloudScope(store, user);
+    const cached = cloudKey && cloudScope === user ? cloudPreviews.get(cloudKey) : undefined;
+    if (cached) { setPreviewUri(cached); setSourceReady(true); return; }
+    if (!generate) {
+      if (!dimensions) {
         void Image.getSize(row.previewUri || source.uri).then(({ width, height }) => {
-          if (active) setNaturalRatio(value => value ?? imageRatio(width, height));
+          if (current()) setNaturalRatio(value => value ?? imageRatio(width, height));
         }).catch(() => undefined);
       }
       return () => { active = false; };
     }
     // Let the editor lay out first. Missing/corrupt derivatives fall back to the saved original.
-    const idle = setTimeout(() => queueGuestPreview(async () => {
-      if (!active) return;
+    const idle = setTimeout(() => queuePreview(async () => {
+      if (!current()) return;
       try {
-        const dimensions = measuredWidth && measuredHeight && imageRatio(measuredWidth, measuredHeight)
-          ? { width: measuredWidth, height: measuredHeight } : await Image.getSize(source.uri);
-        if (!active) return;
-        setNaturalRatio(value => value ?? imageRatio(dimensions.width, dimensions.height));
-        const cached = await saveGuestPreview(noteId, row, dimensions.width, dimensions.height, () => active);
-        if (active && cached) setPreviewUri(cached);
-      } finally { if (active) setSourceReady(true); }
+        const size = dimensions ?? await Image.getSize(source.uri);
+        if (!current()) return;
+        setNaturalRatio(value => value ?? imageRatio(size.width, size.height));
+        const preview = await makePreview(noteId, row, source.uri, size.width, size.height, current);
+        if (current() && preview) {
+          if (cloudKey && cloudScope === user) cacheCloudPreview(cloudKey, preview);
+          setPreviewUri(preview);
+        }
+      } finally { if (current()) setSourceReady(true); }
     }), 50);
     return () => { active = false; clearTimeout(idle); };
   // Row data is immutable except for scale/anchor; those should not re-run the decoder.
   // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [noteId, row.id, row.previewUri, row.width, row.height, source.uri, useGuestPreview]);
+  }, [cloudKey, dimensions, generate, noteId, row.id, row.previewUri, source.uri, store, user]);
   const scale = draftScale ?? row.scale;
   const photoWidth = Math.max(1, availableWidth - PHOTO_INSET * 2);
   const full = fitNoteImage(photoWidth, ratio, 100);
@@ -261,10 +309,10 @@ function Figure({ noteId, row, selected, onSelect, onScale, onRemove, busy, lock
         lockScroll={lockScroll} start={start} move={move} end={end} cancel={() => { drag.current = null; setDraftScale(null); }}
         adjust={delta => finish(Math.max(25, Math.min(100, row.scale + delta)))} />)}
     </View>
-    <View style={{ flexDirection: 'row', justifyContent: 'flex-end', minHeight: 44 }}>
-      {selected ? <>{Platform.OS === 'ios' && <Action label="View original" onPress={openOriginal} />}
-        <Action label="Remove" onPress={onRemove} disabled={busy} /></> : null}
-    </View>
+    {selected && <View style={{ flexDirection: 'row', justifyContent: 'flex-end' }}>
+      {Platform.OS === 'ios' && <Action label="View original" onPress={openOriginal} />}
+      <Action label="Remove" onPress={onRemove} disabled={busy} />
+    </View>}
     {showOriginal && <Modal animationType="fade" visible onRequestClose={() => setShowOriginal(false)}>
       <SafeAreaView style={{ flex: 1, backgroundColor: '#000' }}>
         <Pressable accessibilityRole="button" onPress={() => setShowOriginal(false)}
@@ -397,7 +445,10 @@ export function useNoteImages(noteId: string, allowed: boolean, lockScroll: (loc
       }) : mutate('set_note_image_scale', {p_image_id:row.id,p_scale:scale}, () => setRows(current => current.map(item => item.id === row.id ? {...item,scale} : item)))}
       onRemove={() => Alert.alert('Remove image?', local ? 'This removes the photo from this note.' : 'This removes the image from the note on all devices.', [
         {text:'Cancel',style:'cancel'},
-        {text:'Remove',style:'destructive',onPress:() => { const remove = () => setRows(current => current.filter(item => item.id !== row.id));
+        {text:'Remove',style:'destructive',onPress:() => { const remove = () => {
+            if (user && cloudScope === user) cloudPreviews.delete(`${noteId}:${row.id}`);
+            setRows(current => current.filter(item => item.id !== row.id));
+          };
           if (local) void changeLocal(() => { guestPhotos.removePhoto(noteId, row.id); remove(); });
           else void mutate('remove_note_image', {p_image_id:row.id}, remove); }},
       ])} />;
