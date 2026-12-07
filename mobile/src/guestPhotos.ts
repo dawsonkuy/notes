@@ -1,5 +1,6 @@
 import { Directory, File, Paths } from 'expo-file-system';
 import { isOriginalPhotoType, originalPhotoExtension, type OriginalPhotoType } from './originalPhotoType';
+import type { PhotoAlignment } from './photoPlacement';
 
 function safePart(value: string) {
   if (!/^[a-z0-9_-]{1,128}$/i.test(value)) throw new Error('Invalid local image identifier');
@@ -29,7 +30,18 @@ export const guestPhotos = {
       const row = JSON.parse(await file.text());
       const scaleFile = new File(directory(noteId), file.name.replace(/\.json$/, '.scale'));
       const scale = scaleFile.exists ? Number(await scaleFile.text()) : 0;
-      const value = Number.isInteger(scale) && scale >= 25 && scale <= 100 ? { ...row, scale } : row;
+      const placementFile = new File(directory(noteId), file.name.replace(/\.json$/, '.placement'));
+      let placement = {};
+      if (placementFile.exists) {
+        try {
+          const candidate = JSON.parse(await placementFile.text());
+          const { alignment, anchor_paragraph, anchor_context } = candidate;
+          if ((alignment === 'left' || alignment === 'right' || alignment === 'center') &&
+              Number.isInteger(anchor_paragraph) && anchor_paragraph >= 0 && anchor_paragraph <= 300000 &&
+              typeof anchor_context === 'string' && anchor_context.length <= 160) placement = { alignment, anchor_paragraph, anchor_context };
+        } catch { /* Keep the original anchor if placement was interrupted. */ }
+      }
+      const value = { ...row, ...(Number.isInteger(scale) && scale >= 25 && scale <= 100 ? { scale } : {}), ...placement };
       if (!row.localFile) return value; // Older local photos are still stored as base64.
       if (!isOriginalPhotoType(row.media_type)) throw new Error('Unknown local photo format');
       const original = imageFile(noteId, file.name.slice(0, -5), row.media_type);
@@ -67,7 +79,13 @@ export const guestPhotos = {
       throw new Error('Invalid local photo scale');
     new File(directory(noteId), safePart(photoId) + '.scale').writeSync(String(scale));
   },
+  setPlacement(noteId: string, photoId: string, placement: { alignment: PhotoAlignment; anchor_paragraph: number; anchor_context: string }) {
+    if (!photoFile(noteId, photoId).exists) throw new Error('Local photo is missing');
+    new File(directory(noteId), safePart(photoId) + '.placement').writeSync(JSON.stringify(placement));
+  },
   removePhoto(noteId: string, photoId: string) {
+    const placement = new File(directory(noteId), safePart(photoId) + '.placement');
+    if (placement.exists) placement.delete();
     const file = photoFile(noteId, photoId);
     const scale = new File(directory(noteId), safePart(photoId) + '.scale');
     if (scale.exists) scale.delete();
