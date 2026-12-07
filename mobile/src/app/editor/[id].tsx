@@ -404,7 +404,9 @@ function NoteEditor({ note, focusOnOpen = false, initialY = 0 }: { note: Note; f
         placeholder={block.heading ? 'Heading' : blocks.length === 1 ? 'Start writing…' : ''}
         placeholderTextColor={colors.muted}
         value={Platform.OS === 'ios' ? undefined : block.text}
+        onPressIn={photos.clearSelection}
         onFocus={() => {
+          photos.clearSelection();
           resume.takeControl(viewport.current.offset);
           if (cursor.current.id !== block.id) {
             const next = { id: block.id, start: block.text.length, end: block.text.length };
