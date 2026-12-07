@@ -69,7 +69,7 @@ await db.exec('reset role; set role anon;');
 await assert.rejects(read(),/permission denied/);
 console.log('PASS: original saved byte-for-byte over the prior limit; old clients remain compatible; owner-only retrieval');
 await db.exec('reset role;');
-await db.exec(await readFile('supabase/migrations/20261207140000_original_native_note_images.sql','utf8'));
+await db.exec(await readFile('supabase/migrations/20261207135926_original_native_note_images.sql','utf8'));
 await db.exec(`set role authenticated; set "request.jwt.claim.sub" = '${a}';`);
 assert.equal((await db.query("select * from public.list_inline_note_image_files('a')")).rows[0].id, saved);
 const addNative = () => db.query("select public.add_original_inline_note_image('a','native.png','image/png',$1,2,'end of paragraph') as id",[original]);
