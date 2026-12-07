@@ -5,7 +5,7 @@ import AsyncStorage from '@react-native-async-storage/async-storage';
 import { randomUUID, getRandomBytes } from 'expo-crypto';
 import type { Session } from '@supabase/supabase-js';
 import { supabase, remote } from './supabase';
-import { WorkspaceStore } from './workspace';
+import { WorkspaceStore, type Snapshot } from './workspace';
 import { guestPhotos } from './guestPhotos';
 import { initialAppearance, palette, restoreAppearance, type Appearance } from './appearance';
 import { biometricPromptInProgress, noteAppBackgrounded } from './biometric';
@@ -13,7 +13,7 @@ import { shouldLockNotes } from './appLockPolicy';
 function useBestpadValue() {
   const systemMode = useColorScheme() === 'light' ? 'light' : 'dark';
   const store = useMemo(() => new WorkspaceStore(AsyncStorage, remote, randomUUID, getRandomBytes, Platform.OS === 'web' ? undefined : guestPhotos), []);
-  const snapshot = useSyncExternalStore(store.subscribe, store.getSnapshot, store.getSnapshot);
+  const storeSnapshot = useSyncExternalStore(store.subscribe, store.getSnapshot, store.getSnapshot);
   const [session, setSession] = useState<Session | null>(null), [authReady, setAuthReady] = useState(false);
   const [appearance, setAppearance] = useState<Appearance>(() => initialAppearance(systemMode));
   const [appearanceReady, setAppearanceReady] = useState(false), [appearanceError, setAppearanceError] = useState('');
@@ -83,6 +83,12 @@ function useBestpadValue() {
     return () => { alive = false; subscription.unsubscribe(); listener.remove(); supabase.auth.stopAutoRefresh(); };
   }, [store]);
   const userId = session?.user.id || null;
+  // The auth callback may select a new account before its workspace effect
+  // runs. Hide previous notes even for that single render.
+  const snapshot = useMemo<Snapshot>(() => authReady && storeSnapshot.user === userId
+    ? storeSnapshot
+    : { workspace: { tabs: [], activeId: '' }, loading: true, status: 'loading', user: userId },
+  [authReady, storeSnapshot, userId]);
   useEffect(() => { if (authReady) void store.connect(userId); }, [authReady, userId, store]);
   useEffect(() => {
     if (!authReady || !userId) return;
@@ -100,3 +106,4 @@ type Value = ReturnType<typeof useBestpadValue>;
 const Context = createContext<Value | null>(null);
 export function BestpadProvider({ children }: { children: React.ReactNode }) { const value = useBestpadValue(); return <Context.Provider value={value}>{children}</Context.Provider>; }
 export function useBestpad() { const value = useContext(Context); if (!value) throw new Error('BestpadProvider missing'); return value; }
+

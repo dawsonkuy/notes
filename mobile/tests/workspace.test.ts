@@ -522,3 +522,81 @@ test('pinning folders sorts within their parent and syncs without changing conta
     assert.equal(f.rows.get('alice')?.workspace.folders?.find(folder => folder.id === 'child')?.pinned, true);
   } finally { f.store.dispose(); }
 });
+
+test('returning account can read and edit cached notes before first cloud response', async () => {
+  const f = fixture();
+  const cached = { ...f.workspace('Saved on device'), revision: 6, dirty: false };
+  f.data.set('bestpad:mobile:workspace:alice', JSON.stringify(cached));
+  f.rows.set('alice', { workspace: f.workspace('Saved on device'), revision: 6 });
+  const read = f.remote.read;
+  let release!: () => void;
+  const delayed = new Promise<void>(resolve => { release = resolve; });
+  let reads = 0;
+  f.remote.read = async user => { reads++; await delayed; return read(user); };
+  const connecting = f.store.connect('alice');
+  try {
+    await tick();
+    const local = f.store.getSnapshot();
+    assert.equal(local.loading, false);
+    assert.equal(local.status, 'syncing');
+    assert.equal(local.workspace.tabs[0].text, 'Saved on device');
+    f.store.updateNote({ ...local.workspace.tabs[0], text: 'Typed before sync' });
+    await f.store.retry();
+    await f.store.refresh();
+    await f.store.flush();
+    assert.equal(reads, 1, 'foreground sync must not duplicate the initial cloud read');
+    assert.equal(f.writeCount(), 0, 'no write before confirming the cloud revision');
+    release();
+    await connecting;
+    await f.store.flush();
+    assert.equal(f.rows.get('alice')?.workspace.tabs[0].text, 'Typed before sync');
+    assert.equal(f.rows.get('alice')?.revision, 7);
+  } finally { release(); await connecting; f.store.dispose(); }
+});
+
+test('a newer cloud revision cannot overwrite typing while a cached workspace starts up', async () => {
+  const f = fixture();
+  f.data.set('bestpad:mobile:workspace:alice', JSON.stringify({ ...f.workspace('Cached'), revision: 3, dirty: false }));
+  f.rows.set('alice', { workspace: f.workspace('Newer from web'), revision: 4 });
+  let release!: () => void;
+  const wait = new Promise<void>(resolve => { release = resolve; });
+  const read = f.remote.read;
+  f.remote.read = async user => { await wait; return read(user); };
+  const connecting = f.store.connect('alice');
+  try {
+    await tick();
+    f.store.updateNote({ ...f.store.getSnapshot().workspace.tabs[0], text: 'Kept on device' });
+    release();
+    await connecting;
+    assert.equal(f.store.getSnapshot().status, 'conflict');
+    assert.equal(f.store.getSnapshot().workspace.tabs[0].text, 'Kept on device');
+    assert.equal(f.rows.get('alice')?.workspace.tabs[0].text, 'Newer from web');
+    assert.equal(f.writeCount(), 0);
+  } finally { release(); await connecting; f.store.dispose(); }
+});
+
+test('a late failed cloud startup never discards cached edits or crosses accounts', async () => {
+  const f = fixture();
+  f.data.set('bestpad:mobile:workspace:alice', JSON.stringify({ ...f.workspace('Alice cache'), revision: 1, dirty: false }));
+  f.rows.set('bob', { workspace: f.workspace('Bob cloud'), revision: 5 });
+  let reject!: (error: Error) => void;
+  const pending = new Promise<never>((_resolve, fail) => { reject = fail; });
+  const read = f.remote.read;
+  f.remote.read = user => user === 'alice' ? pending : read(user);
+  const connecting = f.store.connect('alice');
+  const seen: string[] = [];
+  const unsubscribe = f.store.subscribe(() => {
+    const { user, workspace } = f.store.getSnapshot();
+    if (user === 'bob') seen.push(workspace.tabs[0]?.text ?? '');
+  });
+  try {
+    await tick();
+    f.store.updateNote({ ...f.store.getSnapshot().workspace.tabs[0], text: 'Alice newer' });
+    await f.store.connect('bob');
+    reject(Error('Alice network disconnected'));
+    await connecting;
+    assert.equal(f.store.getSnapshot().workspace.tabs[0].text, 'Bob cloud');
+    assert.ok(seen.every(text => !text.includes('Alice')));
+    assert.match(f.data.get('bestpad:mobile:workspace:alice')!, /Alice newer/);
+  } finally { reject(Error('Disconnected')); await connecting; unsubscribe(); f.store.dispose(); }
+});
