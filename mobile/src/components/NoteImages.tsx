@@ -1,5 +1,5 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
-import { Alert, AppState, Image, Keyboard, Platform, Text, View } from 'react-native';
+import { Alert, AppState, Image, Keyboard, Platform, View } from 'react-native';
 import { File } from 'expo-file-system';
 import { randomUUID } from 'expo-crypto';
 import { guestPhotos } from '../guestPhotos';
