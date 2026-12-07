@@ -14,6 +14,8 @@ import { photoAnchor, resolvePhotoAnchor } from '../../notePhotoAnchor';
 import { clearFaceIdKey, faceIdAvailable, faceIdEnabled, saveFaceIdKey } from '../../biometric';
 import type { AlertButton } from 'react-native';
 import { recordEditorEdit, travelEditorHistory, type EditorHistory, type EditOrigin } from '../../editorHistory';
+import { useEditorResume, useRememberProtectedNote } from '../../useNoteResume';
+import { resumeOffset } from '../../noteResume';
 const insertPreviewFormat = {
   date: new Intl.DateTimeFormat(undefined, { month: 'numeric', day: 'numeric' }),
   time: new Intl.DateTimeFormat(undefined, { hour: 'numeric', minute: '2-digit' }),
@@ -35,7 +37,7 @@ function ToolbarAction({ label, active, onPress }: { label: ToolbarLabel; active
     <Text style={{ color: colors.font, fontSize: 14, fontWeight: label === 'B' || label.startsWith('H') ? '700' : '500', fontStyle: label === 'I' ? 'italic' : 'normal', textDecorationLine: label === 'U' ? 'underline' : 'none' }}>{label}</Text>
   </Pressable>;
 }
-function NoteEditor({ note, focusOnOpen = false }: { note: Note; focusOnOpen?: boolean }) {
+function NoteEditor({ note, focusOnOpen = false, initialY = 0 }: { note: Note; focusOnOpen?: boolean; initialY?: number }) {
   const { colors, appearance, snapshot, store } = useBestpad(), insets = useSafeAreaInsets();
   const [blocks, setBlocks] = useState(() => toBlocks(note, randomUUID)), [insertOpen, setInsertOpen] = useState(false);
   const [insertPreviewNow, setInsertPreviewNow] = useState(() => new Date());
@@ -70,6 +72,7 @@ function NoteEditor({ note, focusOnOpen = false }: { note: Note; focusOnOpen?: b
   const inputs = useRef<Record<string, React.ComponentRef<typeof TextInput> | null>>({});
   const scroll = useRef<React.ComponentRef<typeof ScrollView>>(null);
   const viewport = useRef({ height: 0, offset: 0 });
+  const resume = useEditorResume(note.id, initialY, scroll);
   const layouts = useRef<Record<string, { y: number; height: number }>>({});
   function keepCaretVisible() {
     const selection = cursor.current, block = blocksRef.current.find(item => item.id === selection.id), layout = layouts.current[selection.id];
@@ -388,7 +391,7 @@ function NoteEditor({ note, focusOnOpen = false }: { note: Note; focusOnOpen?: b
   const close = () => { void store.flush(); if (router.canGoBack()) router.back(); else router.replace('/'); };
   return <SafeAreaView edges={['top', 'left', 'right', 'bottom']} style={[ui.container, { backgroundColor: colors.primary }]}><KeyboardAvoidingView style={ui.container} behavior={Platform.OS === 'ios' ? 'padding' : undefined}>
     <View style={[ui.row, { justifyContent: 'space-between', paddingHorizontal: 16, paddingVertical: 6 }]}><Pressable accessibilityRole="button" accessibilityLabel="Notes" onPress={close} style={[ui.row, { minHeight: 44 }]}><Icon name="chevron-back" /><Text style={{ color: colors.font, fontSize: 15 }}>Notes</Text></Pressable><View style={ui.row}>{snapshot.workspace.tabs.some(item => item.id === note.id && Boolean(item.sealed)) && <IconButton name="lock-closed-outline" label="Protected note options" onPress={securityOptions} />}<IconButton name="share-outline" label="Share note" onPress={shareNoteContents} /></View></View>
-    <ScrollView ref={scroll} scrollEnabled={!photoResizeActive} onLayout={event => { viewport.current.height = event.nativeEvent.layout.height; keepCaretVisible(); }} onScroll={event => { viewport.current.offset = event.nativeEvent.contentOffset.y; }} scrollEventThrottle={16} keyboardShouldPersistTaps="handled" keyboardDismissMode={Platform.OS === 'ios' ? 'interactive' : 'on-drag'} contentContainerStyle={{ padding: 24, paddingTop: 20, paddingBottom: 24, flexGrow: 1 }}>
+    <ScrollView ref={scroll} scrollEnabled={!photoResizeActive} onLayout={event => { viewport.current.height = event.nativeEvent.layout.height; resume.onViewport(viewport.current.height); keepCaretVisible(); }} onContentSizeChange={resume.onContent} onScrollBeginDrag={event => resume.takeControl(event.nativeEvent.contentOffset.y)} onScroll={event => { viewport.current.offset = event.nativeEvent.contentOffset.y; resume.onScroll(viewport.current.offset); }} scrollEventThrottle={16} keyboardShouldPersistTaps="handled" keyboardDismissMode={Platform.OS === 'ios' ? 'interactive' : 'on-drag'} contentContainerStyle={{ padding: 24, paddingTop: 20, paddingBottom: 24, flexGrow: 1 }}>
       {blocks.map((block, index) => block.divider ? <View key={block.id} style={[ui.row, { marginVertical: 10 }]}><View style={{ height: 1, flex: 1, backgroundColor: colors.border }} /><IconButton name="close" label="Remove divider" onPress={() => { const next = blocks.filter(item => item.id !== block.id); emit(next.length ? next : [{ id: randomUUID(), text: '' }]); }} /></View> : <React.Fragment key={block.id}><View onLayout={event => { layouts.current[block.id] = event.nativeEvent.layout; keepCaretVisible(); }} style={{ flexDirection: 'row', alignItems: 'flex-start' }}>{(block.list === 'checked' || block.list === 'unchecked') ? <Pressable accessibilityRole="checkbox" accessibilityState={{ checked: block.list === 'checked' }} accessibilityLabel={block.text || 'Task'} onPress={() => emit(blocks.map(item => item.id === block.id ? { ...item, list: item.list === 'checked' ? 'unchecked' : 'checked' } : item))} style={{ minWidth: 38, minHeight: 40, paddingTop: 4 }}><Icon name={block.list === 'checked' ? 'checkbox-outline' : 'square-outline'} /></Pressable> : (block.list === 'bullet' || block.list === 'ordered') ? <View accessible={false} style={{ width: 38, paddingTop: 2, alignItems: 'flex-start' }}><Text style={{ color: colors.font, fontSize: appearance.size, lineHeight: appearance.size * 1.55 }}>{block.list === 'bullet' ? '•' : `${orderedNumber(blocks, index)}.`}</Text></View> : null}
       <TextInput
         ref={input => { inputs.current[block.id] = input; }}
@@ -402,6 +405,7 @@ function NoteEditor({ note, focusOnOpen = false }: { note: Note; focusOnOpen?: b
         placeholderTextColor={colors.muted}
         value={Platform.OS === 'ios' ? undefined : block.text}
         onFocus={() => {
+          resume.takeControl(viewport.current.offset);
           if (cursor.current.id !== block.id) {
             const next = { id: block.id, start: block.text.length, end: block.text.length };
             cursor.current = next; setToolbarCursor(next);
@@ -476,11 +480,12 @@ function NoteEditor({ note, focusOnOpen = false }: { note: Note; focusOnOpen?: b
   </KeyboardAvoidingView></SafeAreaView>;
 }
 export default function Editor() {
-  const { id, focus } = useLocalSearchParams<{ id: string; focus?: string }>(); const { snapshot, colors } = useBestpad();
+  const { id, focus, resumeY } = useLocalSearchParams<{ id: string; focus?: string; resumeY?: string }>(); const { snapshot, colors } = useBestpad();
   const { store } = useBestpad();
+  useRememberProtectedNote(id, snapshot.workspace.tabs.some(item => item.id === id && !!item.sealed && !isTrashed(item)));
   const note = store.visibleNote(id);
   if (snapshot.loading) return <View style={[ui.container, { backgroundColor: colors.primary, justifyContent: 'center' }]}><ActivityIndicator color={colors.font} /></View>;
   if (!note || isTrashed(note)) return <View style={[ui.container, { padding: 24, justifyContent: 'center', backgroundColor: colors.primary }]}><Button label="Back to notes" onPress={() => router.replace('/')} /></View>;
   if (note.sealed) return <NotePassword id={note.id} onCancel={() => { if (store.visibleNote(note.id)?.sealed) router.replace('/'); }} />;
-  return <NoteEditor key={`${snapshot.user || 'guest'}:${note.id}`} note={note} focusOnOpen={focus === '1'} />;
+  return <NoteEditor key={`${snapshot.user || 'guest'}:${note.id}`} note={note} focusOnOpen={resumeY === undefined && focus === '1'} initialY={resumeOffset(Number(resumeY))} />;
 }
