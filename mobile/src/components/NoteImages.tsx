@@ -177,8 +177,8 @@ function cacheCloudPreview(key: string, uri: string) {
     cloudPreviews.delete(id);
   }
 }
-async function makePreview(noteId: string, row: Row, sourceUri: string, width: number, height: number, active: () => boolean) {
-  if (!notePreviewResize(width, height) || !active()) return undefined;
+async function makePreview(noteId: string, row: Row, sourceUri: string, active: () => boolean) {
+  if (!active()) return undefined;
   // iOS uses ImageIO thumbnail decoding for files and data URLs. Never write the
   // cloud original to disk or overwrite the guest file with its smaller derivative.
   const context = ImageManipulator.manipulate(sourceUri, { maxWidth: NOTE_PREVIEW_EDGE, maxHeight: NOTE_PREVIEW_EDGE });
@@ -191,8 +191,9 @@ async function makePreview(noteId: string, row: Row, sourceUri: string, width: n
       });
       try {
         if (!active()) return undefined;
-        if (row.uri) return guestPhotos.savePreview(noteId, row.id, row.media_type, uri);
-        return base64 && base64.length <= CLOUD_PREVIEW_LIMIT / 2 ? `data:${row.media_type};base64,${base64}` : undefined;
+        const preview = row.uri ? guestPhotos.savePreview(noteId, row.id, row.media_type, uri)
+          : base64 && base64.length <= CLOUD_PREVIEW_LIMIT / 2 ? `data:${row.media_type};base64,${base64}` : undefined;
+        return { preview, ratio: imageRatio(rendered.width, rendered.height) };
       } finally { const temp = new File(uri); if (temp.exists) temp.delete(); }
     } finally { rendered.release(); }
   } finally { context.release(); }
@@ -217,7 +218,7 @@ function Figure({ noteId, row, selected, onSelect, onScale, onRemove, busy, lock
   const [showOriginal, setShowOriginal] = useState(false);
   const [viewError, setViewError] = useState(false);
   const generate = Platform.OS === 'ios' && !row.previewUri &&
-    (Boolean(row.uri) || Boolean(dimensions && notePreviewResize(dimensions.width, dimensions.height)));
+    (dimensions ? Boolean(notePreviewResize(dimensions.width, dimensions.height)) : Boolean(row.uri));
   const [sourceReady, setSourceReady] = useState(Boolean(row.previewUri || cachedCloud) || !generate);
   const ratio = naturalRatio ?? 1;
   const [availableWidth, setAvailableWidth] = useState(0);
@@ -230,8 +231,7 @@ function Figure({ noteId, row, selected, onSelect, onScale, onRemove, busy, lock
     let active = true;
     const current = () => active && store.getSnapshot().user === user;
     if (user && generate) setCloudScope(store, user);
-    const cached = cloudKey && cloudScope === user ? cloudPreviews.get(cloudKey) : undefined;
-    if (cached) { setPreviewUri(cached); setSourceReady(true); return; }
+    if (cachedCloud) return;
     if (!generate) {
       if (!dimensions) {
         void Image.getSize(row.previewUri || source.uri).then(({ width, height }) => {
@@ -244,20 +244,20 @@ function Figure({ noteId, row, selected, onSelect, onScale, onRemove, busy, lock
     const idle = setTimeout(() => queuePreview(async () => {
       if (!current()) return;
       try {
-        const size = dimensions ?? await Image.getSize(source.uri);
-        if (!current()) return;
-        setNaturalRatio(value => value ?? imageRatio(size.width, size.height));
-        const preview = await makePreview(noteId, row, source.uri, size.width, size.height, current);
-        if (current() && preview) {
-          if (cloudKey && cloudScope === user) cacheCloudPreview(cloudKey, preview);
-          setPreviewUri(preview);
+        const rendered = await makePreview(noteId, row, source.uri, current);
+        if (current() && rendered) {
+          setNaturalRatio(value => value ?? rendered.ratio);
+          if (rendered.preview) {
+            if (cloudKey && cloudScope === user) cacheCloudPreview(cloudKey, rendered.preview);
+            setPreviewUri(rendered.preview);
+          }
         }
       } finally { if (current()) setSourceReady(true); }
     }), 50);
     return () => { active = false; clearTimeout(idle); };
   // Row data is immutable except for scale/anchor; those should not re-run the decoder.
   // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [cloudKey, dimensions, generate, noteId, row.id, row.previewUri, source.uri, store, user]);
+  }, [dimensions, generate, noteId, row.id, row.previewUri, source.uri, store, user]);
   const scale = draftScale ?? row.scale;
   const photoWidth = Math.max(1, availableWidth - PHOTO_INSET * 2);
   const full = fitNoteImage(photoWidth, ratio, 100);
