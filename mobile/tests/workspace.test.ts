@@ -603,7 +603,7 @@ test('a late failed cloud startup never discards cached edits or crosses account
 
 test('offline save confirmation waits for the newest local write and clears on account switch', async () => {
   const data = new Map<string, string>();
-  let writes: Array<() => void> = [];
+  const writes: (() => void)[] = [];
   const storage: Storage = {
     getItem: async key => data.get(key) ?? null,
     setItem: (key, value) => new Promise<void>(resolve => { writes.push(() => { data.set(key, value); resolve(); }); }),
