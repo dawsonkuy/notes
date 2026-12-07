@@ -28,9 +28,11 @@ For the custom domain, set the Supabase Auth Site URL to `https://bestpad.app/` 
 
 ## Note images
 
-Signed-in people can attach up to four JPG/PNG images to a synced, unprotected note. Attachments are displayed after the text. At 100%, a photo is contained within the available note width and 420 px (web) or points (iPhone), maintaining its aspect ratio; smaller percentages shrink both dimensions. Larger photos are optimized into storage-safe copies without changing the originals. The storage safeguards remain 2 MiB and 16 megapixels per stored copy, with up to 40 images per account. Each image is stored separately from the note text and is not included when exporting, sharing, or backing up text. Older app versions can still edit text without deleting the attached images. Trash does not remove images until a note is permanently deleted. Sign out to clear attachments from view. Local-only notes cannot attach images.
+Signed-in people can attach up to four JPG/PNG images to a synced, unprotected note. On the web, add an image from the formatting toolbar. Click an image to reveal its four resize handles and remove button; click away or press Escape to deselect. Images display in the writing area after the text. At 100%, images fit the available width and have a display height of at most 420 px without cropping or changing the stored file.
 
-The image feature requires the `20261206190000_note_images.sql` Supabase migration. Apply it before publishing the image UI. The migration stores bytes and metadata in a private table, makes signed-in callers go through owner-scoped RPCs, and prevents any workspace write from password-protecting a note with existing image attachments.
+Web uploads preserve the original bytes up to 16 MiB and 100 megapixels, with up to 40 images per account. Older clients only load images within the former 2 MiB limit, and older imports that were compressed cannot be restored unless you re-add the original. Images are not included in text exports and remain private to signed-in owners. Trash retains images until permanent deletion.
+
+Apply the private image migrations through `20261207001000_original_web_note_images.sql` before publishing this web UI.
 
 ## Headings
 
