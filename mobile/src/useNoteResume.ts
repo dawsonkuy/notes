@@ -28,9 +28,9 @@ export function useResumeOnLaunch(navigationReady: boolean) {
     attempted.current = true;
     const position = resumeDestination(cached.position, snapshot.workspace.tabs);
     if (!position) return;
-    store.activate(position.id);
+    if (snapshot.workspace.activeId !== position.id) store.activate(position.id);
     router.push({ pathname: '/editor/[id]', params: { id: position.id, resumeY: String(position.y) } });
-  }, [authReady, cached, navigationReady, pathname, snapshot.loading, snapshot.workspace.tabs, store, user]);
+  }, [authReady, cached, navigationReady, pathname, snapshot.loading, snapshot.workspace.activeId, snapshot.workspace.tabs, store, user]);
 }
 
 export function useRememberProtectedNote(id: string, protectedNote: boolean) {
