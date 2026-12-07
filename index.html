@@ -26,9 +26,9 @@
   <script src="https://cdn.jsdelivr.net/npm/quill@2.0.3/dist/quill.js" defer></script>
   <script src="/note-features.js" defer></script>
   <script src="/workspace-backup.js?v=1" defer></script>
-  <link rel="stylesheet" href="/note-images.css?v=display-size">
-  <script src="/note-images.js?v=display-size" defer></script>
-  <script src="/app.js?v=note-images-1" defer></script>
+  <link rel="stylesheet" href="/note-images.css?v=web-original-1">
+  <script src="/note-images.js?v=web-original-1" defer></script>
+  <script src="/app.js?v=web-original-1" defer></script>
 </head>
 <body>
   <main id="notepad" class="notepad">
@@ -167,6 +167,9 @@
           <button type="button" data-insert="divider" aria-label="Divider" title="Divider">―</button>
           <button type="button" data-insert="date" aria-label="Insert date" title="Insert date">▦</button>
           <button type="button" data-insert="time" aria-label="Insert time" title="Insert time">◷</button>
+          <button id="add-note-image" type="button" title="Add image" aria-label="Add image" hidden>
+            <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true"><rect x="3" y="3" width="18" height="18" rx="3"></rect><circle cx="8.5" cy="8.5" r="1.5"></circle><path d="m21 16-5-5L5 21"></path></svg>
+          </button>
         </div>
           <div id="add-menu" class="add-menu" role="menu" aria-label="Add to note" hidden>
             <button type="button" role="menuitem" id="insert-bullet" data-insert="bullet-list"><span class="menu-symbol" aria-hidden="true">•</span>Bulleted list</button>
@@ -179,14 +182,10 @@
           <div id="rich-editor" class="rich-host" hidden></div>
           <label class="sr-only" for="editor">Note text</label>
           <textarea id="editor" spellcheck="true" autocapitalize="sentences" wrap="soft" placeholder="Start writing… Use the toolbar to add lists, dates and more." aria-describedby="save-status"></textarea>
+          <div id="note-image-gallery" class="note-image-gallery" hidden></div>
         </div>
-        <details id="note-images" class="note-images" hidden>
-          <summary>Note images</summary>
-          <div class="note-image-actions"><button id="add-note-image" type="button">Add image</button><button id="reload-note-images" type="button">Refresh</button><input type="file" id="note-image-input" accept="image/jpeg,image/png,image/webp,image/avif,image/heic,image/heif,.heic,.heif" hidden></div>
-          <p>Use the size slider to fit photos on the page. At 100%, they fit the note width and are no taller than 420 px. Images aren’t included in text exports.</p>
-          <p id="note-image-status" role="status"></p>
-          <div id="note-image-gallery" class="note-image-gallery"></div>
-        </details>
+        <input type="file" id="note-image-input" accept="image/jpeg,image/png,.jpg,.jpeg,.png" hidden>
+        <p id="note-image-status" role="status" hidden></p>
         <footer><span class="save-indicator" aria-hidden="true"></span><span id="save-status" role="status">Saved locally</span><span id="action-status" role="status" aria-live="polite" aria-atomic="true"></span><button id="resolve-cloud" type="button" hidden>Resolve conflict</button><span id="position">Ln 1, Col 1</span><span id="count">0 characters</span></footer>
       </section>
     </div>
