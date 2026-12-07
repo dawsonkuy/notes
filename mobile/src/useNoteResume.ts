@@ -36,7 +36,7 @@ export function useResumeOnLaunch(navigationReady: boolean) {
 export function useRememberProtectedNote(id: string, protectedNote: boolean) {
   const { snapshot: { user } } = useBestpad();
   useFocusEffect(useCallback(() => {
-    if (Platform.OS === 'ios' && protectedNote) void resumeStorage.forget(user);
+    if (Platform.OS === 'ios' && id && protectedNote) void resumeStorage.forget(user);
   }, [id, protectedNote, user]));
 }
 
