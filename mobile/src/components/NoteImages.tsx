@@ -219,9 +219,15 @@ export function useNoteImages(noteId: string, allowed: boolean, lockScroll: (loc
       const v = ++version.current;
       if (!canAdd || busy.current || picking.current) return;
       try {
-        const next = local ? await guestPhotos.list(noteId) : await list(() => v === version.current && current());
+        let next: Row[];
+        if (local) {
+          const saved = await guestPhotos.list(noteId);
+          if (!saved.every(validLocal)) throw new Error('Unexpected image response');
+          next = saved;
+        } else {
+          next = await list(() => v === version.current && current());
+        }
         if (v !== version.current || !current()) return;
-        if (!Array.isArray(next) || (local && !next.every(validLocal))) throw new Error('Unexpected image response');
         setRows(next); setLocalReady(true); setNotice('');
       } catch (error) {
         if (v === version.current && current() && local) { setNotice('Could not read photos saved on this device.'); return; }
