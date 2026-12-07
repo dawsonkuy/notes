@@ -13,7 +13,6 @@ import { starterNoteId } from '../model';
 import { Pressable } from './HapticPressable';
 import type { PhotoAnchor } from '../notePhotoAnchor';
 import { fitNoteImage, imageRatio, NOTE_PREVIEW_EDGE, notePreviewResize, photoCornerScale } from '../noteImagePresentation';
-
 import { storedPhotoSize } from '../storedPhotoSize';
 
 type Row = { id: string; filename: string; media_type: OriginalPhotoType; scale: number; data: string; uri?: string; previewUri?: string; width?: number; height?: number; anchor_paragraph?: number | null; anchor_context?: string | null };
@@ -325,7 +324,7 @@ function Figure({ noteId, row, selected, onSelect, onScale, onRemove, busy, lock
               onError={() => setViewError(true)} style={{ width: viewport.width, height: Math.min(viewport.height * .8, viewport.width / ratio) }} />
           </ScrollView>}
       </SafeAreaView>
-    </Modal>
+    </Modal>}
   </View>;
 }
 export function useNoteImages(noteId: string, allowed: boolean, lockScroll: (locked: boolean) => void) {
