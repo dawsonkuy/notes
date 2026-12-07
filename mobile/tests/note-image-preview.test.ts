@@ -30,3 +30,15 @@ test('synced PNG and JPEG reserve dimensions directly from stored bytes', () => 
   assert.equal(storedPhotoSize(jpeg.subarray(0, 10).toString('base64'), 'image/jpeg'), undefined);
   assert.equal(storedPhotoSize('', 'image/png'), undefined);
 });
+
+test('native editor displays originals inline and only exposes controls after selection', async () => {
+  const { readFile } = await import('node:fs/promises');
+  const component = await readFile(new URL('../src/components/NoteImages.tsx', import.meta.url), 'utf8');
+  assert.match(component, /<Image source=\{source\} resizeMode="contain"/);
+  assert.doesNotMatch(component, /ImageManipulator|previewSource|View original/);
+  assert.match(component, /selected && PHOTO_CORNERS\.map/);
+  assert.match(component, /selected && <View[\s\S]*?<IconButton name="trash-outline"/);
+  assert.match(component, /id === row\.id \? null : row\.id/);
+  assert.match(component, /read_note_image_file/);
+  assert.match(component, /add_original_inline_note_image/);
+});
