@@ -600,3 +600,64 @@ test('a late failed cloud startup never discards cached edits or crosses account
     assert.match(f.data.get('bestpad:mobile:workspace:alice')!, /Alice newer/);
   } finally { reject(Error('Disconnected')); await connecting; unsubscribe(); f.store.dispose(); }
 });
+
+test('offline save confirmation waits for the newest local write and clears on account switch', async () => {
+  const data = new Map<string, string>();
+  const writes: (() => void)[] = [];
+  const storage: Storage = {
+    getItem: async key => data.get(key) ?? null,
+    setItem: (key, value) => new Promise<void>(resolve => { writes.push(() => { data.set(key, value); resolve(); }); }),
+  };
+  const remote: Remote = { read: async () => { throw new Error('offline'); }, write: async () => { throw new Error('offline'); } };
+  let id = 0;
+  const store = new WorkspaceStore(storage, remote, () => `item-${++id}`);
+  try {
+    await store.connect('alice');
+    assert.equal(store.getSnapshot().localCopyCurrent, false);
+    const note = store.getSnapshot().workspace.tabs[0];
+    store.updateNote({ ...note, text: 'First edit' });
+    await tick();
+    store.updateNote({ ...note, text: 'Second edit' });
+    writes.shift()!();
+    await tick();
+    assert.equal(store.getSnapshot().localCopyCurrent, false);
+    writes.shift()!();
+    await tick();
+    assert.equal(store.getSnapshot().localCopyCurrent, true);
+    const switching = store.connect('bob');
+    await tick();
+    writes.shift()!();
+    await switching;
+    assert.equal(store.getSnapshot().localCopyCurrent, false);
+  } finally { writes.forEach(finish => finish()); store.dispose(); }
+});
+
+test('save badges are quiet during ordinary cloud activity and actionable on failure', async () => {
+  const { saveNotice } = await import('../src/saveNotice');
+  for (const status of ['syncing', 'pending', 'saving', 'saved'] as const) assert.equal(saveNotice(status, true, false), null);
+  assert.equal(saveNotice('offline', false, false), null);
+  assert.deepEqual(saveNotice('offline', true, false), { text: 'Saved on this device', warning: false });
+  assert.equal(saveNotice('conflict', true, false)?.warning, true);
+  assert.equal(saveNotice('pending', false, true)?.warning, true);
+});
+
+test('a storage failure is visible without masking cloud state and clears after a successful save', async () => {
+  let fail = true, id = 0;
+  const storage: Storage = { getItem: async () => null, setItem: async () => { if (fail) throw new Error('disk'); } };
+  const remote: Remote = { read: async () => { throw new Error('offline'); }, write: async () => { throw new Error('offline'); } };
+  const store = new WorkspaceStore(storage, remote, () => `item-${++id}`);
+  try {
+    await store.connect('alice');
+    const note = store.getSnapshot().workspace.tabs[0];
+    store.updateNote({ ...note, text: 'First edit' });
+    await tick();
+    assert.equal(store.getSnapshot().status, 'offline');
+    assert.equal(store.getSnapshot().localCopyCurrent, false);
+    assert.equal(store.getSnapshot().localCacheFailed, true);
+    fail = false;
+    store.updateNote({ ...note, text: 'Second edit' });
+    await tick();
+    assert.equal(store.getSnapshot().localCopyCurrent, true);
+    assert.equal(store.getSnapshot().localCacheFailed, false);
+  } finally { store.dispose(); }
+});

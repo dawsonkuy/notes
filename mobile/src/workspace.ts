@@ -2,7 +2,7 @@ import { protectNote, unlockNote, encryptNote, decryptNote, type Random } from '
 import { moveEntry, removeFolder } from './organization';
 import { mergeWorkspaceNotes, type ImportResult } from './backupData';
 import { ensureLiveNote, isTrashed, newNote, starterNoteId, validWorkspace, type Note, type Workspace } from './model';
-export type Status = 'loading' | 'syncing' | 'local' | 'pending' | 'saving' | 'saved' | 'offline' | 'conflict' | 'cache-error';
+export type Status = 'loading' | 'syncing' | 'local' | 'pending' | 'saving' | 'saved' | 'offline' | 'conflict';
 export interface Storage { getItem(key: string): Promise<string | null>; setItem(key: string, value: string): Promise<unknown> }
 export interface Remote { read(user: string): Promise<{ workspace: Workspace; revision: number } | null>; write(user: string, workspace: Workspace, revision: number | null): Promise<number> }
 export class ConflictError extends Error {}
@@ -14,7 +14,7 @@ export function withDeadline<T>(operation: Promise<T>, milliseconds = 15000): Pr
     operation.then(value => { clearTimeout(timeout); resolve(value); }, error => { clearTimeout(timeout); reject(error); });
   });
 }
-export type Snapshot = { workspace: Workspace; loading: boolean; status: Status; user: string | null };
+export type Snapshot = { workspace: Workspace; loading: boolean; status: Status; user: string | null; localCopyCurrent?: boolean; localCacheFailed?: boolean };
 type Cache = Workspace & { revision: number | null; dirty: boolean };
 type GuestPhotos = { has(noteId: string): boolean; removeNote(noteId: string): void };
 export class WorkspaceStore {
@@ -22,20 +22,35 @@ export class WorkspaceStore {
   private refreshingGeneration: number | null = null; private generation = 0; private connectionRequest = 0; private revision: number | null = null; private dirty = false; private ready = false; private writing = false; private conflict = false;
   private timer: ReturnType<typeof setTimeout> | undefined; private cacheQueue = Promise.resolve(); private connected = false; private version = 0;
   private snapshot: Snapshot;
+  private persistedWorkspace: Workspace | null = null;
   private keyEpoch = 0;
   private keys = new Map<string, Uint8Array>();
   private guestPhotoLocks = new Set<string>();
   constructor(private storage: Storage, private remote: Remote, private id: () => string, private random?: Random, private guestPhotos?: GuestPhotos) { const note = newNote(id()); this.snapshot = { workspace: { tabs: [note], activeId: note.id }, loading: true, status: 'loading', user: null }; }
   subscribe = (listener: () => void) => { this.listeners.add(listener); return () => { this.listeners.delete(listener); }; };
   getSnapshot = () => this.snapshot;
-  private emit(patch: Partial<Snapshot>) { this.snapshot = { ...this.snapshot, ...patch }; this.listeners.forEach(listener => listener()); }
+  private emit(patch: Partial<Snapshot>) {
+    const next = { ...this.snapshot, ...patch };
+    const persisted = this.persistedWorkspace;
+    next.localCopyCurrent = persisted !== null && persisted.tabs === next.workspace.tabs && persisted.folders === next.workspace.folders;
+    this.snapshot = next;
+    this.listeners.forEach(listener => listener());
+  }
   private key() { return `bestpad:mobile:workspace:${this.snapshot.user || 'guest'}`; }
   private cache() {
     const key = this.key(), generation = this.generation;
-    const serialized = JSON.stringify({ ...this.snapshot.workspace, revision: this.revision, dirty: this.dirty });
+    const workspace = this.snapshot.workspace;
+    const serialized = JSON.stringify({ ...workspace, revision: this.revision, dirty: this.dirty });
     this.cacheQueue = this.cacheQueue.then(async () => {
-      try { await withDeadline(this.storage.setItem(key, serialized), 7000); }
-      catch { if (generation === this.generation) this.emit({ status: 'cache-error' }); }
+      try {
+        await withDeadline(this.storage.setItem(key, serialized), 7000);
+        if (generation !== this.generation) return;
+        this.persistedWorkspace = workspace;
+        const current = this.snapshot.workspace;
+        if (workspace.tabs === current.tabs && workspace.folders === current.folders && (this.snapshot.localCacheFailed || !this.snapshot.localCopyCurrent)) this.emit({ localCacheFailed: false });
+      } catch {
+        if (generation === this.generation) this.emit({ localCacheFailed: true });
+      }
     });
     return this.cacheQueue;
   }
@@ -51,12 +66,14 @@ export class WorkspaceStore {
     // Never relabel a previous account's workspace as the newly selected one.
     const note = newNote(this.id());
     const empty: Workspace = { tabs: [note], activeId: note.id };
-    this.emit({ workspace: empty, loading: true, status: 'loading', user });
+    this.persistedWorkspace = null;
+    this.emit({ workspace: empty, loading: true, status: 'loading', user, localCacheFailed: false });
     await withDeadline(this.cacheQueue, 7000).catch(() => undefined);
     let cached: Cache | null = null;
     try { const raw = JSON.parse(await withDeadline(this.storage.getItem(this.key()), 7000) || 'null'); if (validWorkspace(raw)) cached = raw as Cache; } catch { /* Recover with cloud contents or an empty local workspace. */ }
     if (generation !== this.generation) return;
     let workspace: Workspace = cached ? ensureLiveNote({ tabs: cached.tabs, folders: cached.folders || [], activeId: cached.activeId }, this.id) : empty;
+    if (cached) this.persistedWorkspace = workspace;
     this.revision = Number.isInteger(cached?.revision) ? cached!.revision : null; this.dirty = Boolean(cached?.dirty && user);
     if (!user) { this.emit({ workspace, loading: false, status: 'local' }); return; }
     this.refreshingGeneration = generation;
@@ -165,7 +182,7 @@ export class WorkspaceStore {
     if (!this.canEditGuestPhotos(id)) return false;
     if (starterNoteId(this.snapshot.workspace) === id) this.add();
     await this.cacheQueue;
-    if (this.snapshot.status === 'cache-error') throw new Error('Could not save the local note');
+    if (this.snapshot.localCacheFailed) throw new Error('Could not save the local note');
     return this.canEditGuestPhotos(id);
   }
   deletePermanently(id: string) {
@@ -177,7 +194,7 @@ export class WorkspaceStore {
     const guest = !this.snapshot.user, generation = this.generation;
     this.update(ensureLiveNote({ ...workspace, tabs, activeId: workspace.activeId }, this.id));
     if (guest && this.guestPhotos) void this.cacheQueue.then(() => {
-      if (generation !== this.generation || this.snapshot.status !== 'local' || this.snapshot.workspace.tabs.some(note => note.id === id)) return;
+      if (generation !== this.generation || this.snapshot.status !== 'local' || !this.snapshot.localCopyCurrent || this.snapshot.localCacheFailed || this.snapshot.workspace.tabs.some(note => note.id === id)) return;
       // Never delete the photo if the Trash change failed to persist.
       try { this.guestPhotos?.removeNote(id); } catch { /* The saved deletion still stands. */ }
     });
@@ -250,7 +267,8 @@ export class WorkspaceStore {
       if (!unchanged()) { result.key.fill(0); void this.cache(); throw new Error('Note changed. Please try again.'); }
       this.keys.get(id)?.fill(0); this.keys.set(id, result.key);
       this.version++;
-      this.emit({ workspace: next, status: 'local' });
+      this.persistedWorkspace = next;
+      this.emit({ workspace: next, status: 'local', localCacheFailed: false });
       return;
     }
     this.keys.get(id)?.fill(0); this.keys.set(id, result.key);

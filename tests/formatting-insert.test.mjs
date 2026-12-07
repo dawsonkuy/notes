@@ -112,7 +112,7 @@ test('starter workspace shows a centered Create note action without creating dup
   assert.match(js, /Boolean\(starterNoteId\(\)\) !== emptyLibraryVisible/);
   assert.match(styles, /\.library-empty-state/);
 });
-test('buttons and note rows provide subtle pressed feedback without overriding dragging', () => {
+test('buttons retain subtle feedback, but native note and folder rows do not flash', () => {
   const styles = read('style.css');
   const ui = read('mobile/src/components/ui.tsx');
   const library = read('mobile/src/components/OrganizedLibrary.tsx');
@@ -121,7 +121,14 @@ test('buttons and note rows provide subtle pressed feedback without overriding d
   assert.match(styles, /button:not\(:disabled\):not\(\.library-open\):not\(\.folder-toggle\):active/);
   assert.match(styles, /\.tab:not\(\.is-lifted\):has\(\.library-open:active\)/);
   assert.match(ui, /transform: \[\{ scale: pressed && !disabled \?/);
-  assert.match(library, /pressed && dragId !== item\.id/);
+  const rowTargets = library.match(/<Pressable\b[^\n]+delayLongPress=\{250\}[^\n]+/g) || [];
+  assert.equal(rowTargets.length, 2);
+  for (const target of rowTargets) {
+    assert.match(target, /onPress=\{/);
+    assert.match(target, /onLongPress=\{/);
+    assert.doesNotMatch(target, /\bpressed\b|\bopacity\b|colors\.selected/);
+  }
+  assert.match(library, /<AnimatedLibraryRow active=\{dragId === item\.id\}/);
   assert.match(settings, /backgroundColor: pressed \? colors\.selected : colors\.secondary/);
   assert.match(editor, /transform: \[\{ scale: pressed \? \.97 : 1 \}\]/);
 });
